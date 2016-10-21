@@ -33,6 +33,7 @@
 #include <crypto/drbg.h>
 #include <crypto/akcipher.h>
 #include <crypto/kpp.h>
+#include <crypto/acompress.h>
 
 #include "internal.h"
 
@@ -1468,6 +1469,86 @@ out:
 	return ret;
 }
 
+static int test_acomp(struct crypto_acomp *tfm,
+		      const struct comp_testvec *ctemplate,
+		      const struct comp_testvec *dtemplate,
+		      int ctcount, int dtcount)
+{
+	const char *algo = crypto_tfm_alg_driver_name(crypto_acomp_tfm(tfm));
+	struct tcrypt_result result;
+	struct scatterlist src, dst;
+	struct acomp_req *req;
+	u8 *plain, *compressed;
+	int i, ret = -ENOMEM;
+
+	req = acomp_request_alloc(tfm);
+	if (!req)
+		return -ENOMEM;
+
+	/* Neither the kernel image nor a vmapped stack can back an SG entry. */
+	plain = kmalloc(COMP_BUF_SIZE, GFP_KERNEL);
+	compressed = kmalloc(COMP_BUF_SIZE, GFP_KERNEL);
+	if (!plain || !compressed)
+		goto out;
+
+	init_completion(&result.completion);
+	acomp_request_set_callback(req, CRYPTO_TFM_REQ_MAY_BACKLOG,
+				   tcrypt_complete, &result);
+
+	for (i = 0; i < ctcount + dtcount; i++) {
+		const struct comp_testvec *vec;
+		const char *expected;
+		unsigned int slen, dlen;
+
+		if (i < ctcount) {
+			vec = &ctemplate[i];
+			memcpy(plain, vec->input, vec->inlen);
+			memset(compressed, 0, COMP_BUF_SIZE);
+			sg_init_one(&src, plain, vec->inlen);
+			sg_init_one(&dst, compressed, COMP_BUF_SIZE);
+			acomp_request_set_params(req, &src, &dst, vec->inlen,
+						 COMP_BUF_SIZE);
+			ret = wait_async_op(&result,
+					    crypto_acomp_compress(req));
+			if (!ret && (!req->dlen || req->dlen > COMP_BUF_SIZE))
+				ret = -EINVAL;
+			if (ret) {
+				pr_err("alg: acomp: compression test %d failed for %s: %d\n",
+				       i + 1, algo, ret);
+				goto out;
+			}
+			slen = req->dlen;
+			expected = vec->input;
+			dlen = vec->inlen;
+		} else {
+			vec = &dtemplate[i - ctcount];
+			slen = vec->inlen;
+			memcpy(compressed, vec->input, slen);
+			expected = vec->output;
+			dlen = vec->outlen;
+		}
+
+		memset(plain, 0, COMP_BUF_SIZE);
+		sg_init_one(&src, compressed, slen);
+		sg_init_one(&dst, plain, COMP_BUF_SIZE);
+		acomp_request_set_params(req, &src, &dst, slen, COMP_BUF_SIZE);
+		ret = wait_async_op(&result, crypto_acomp_decompress(req));
+		if (ret || req->dlen != dlen || memcmp(plain, expected, dlen)) {
+			pr_err("alg: acomp: decompression test %d failed for %s: ret=%d len=%u expected=%u\n",
+			       i + 1, algo, ret, req->dlen, dlen);
+			if (!ret)
+				ret = -EINVAL;
+			goto out;
+		}
+	}
+	ret = 0;
+out:
+	kfree(compressed);
+	kfree(plain);
+	acomp_request_free(req);
+	return ret;
+}
+
 static int test_cprng(struct crypto_rng *tfm, struct cprng_testvec *template,
 		      unsigned int tcount)
 {
@@ -1619,22 +1700,38 @@ out:
 static int alg_test_comp(const struct alg_test_desc *desc, const char *driver,
 			 u32 type, u32 mask)
 {
-	struct crypto_comp *tfm;
+	struct crypto_comp *comp;
+	struct crypto_acomp *acomp;
 	int err;
+	u32 algo_type = type & CRYPTO_ALG_TYPE_ACOMPRESS_MASK;
 
-	tfm = crypto_alloc_comp(driver, type, mask);
-	if (IS_ERR(tfm)) {
-		printk(KERN_ERR "alg: comp: Failed to load transform for %s: "
-		       "%ld\n", driver, PTR_ERR(tfm));
-		return PTR_ERR(tfm);
+	if (algo_type == CRYPTO_ALG_TYPE_ACOMPRESS) {
+		acomp = crypto_alloc_acomp(driver, type, mask);
+		if (IS_ERR(acomp)) {
+			pr_err("alg: acomp: Failed to load transform for %s: %ld\n",
+			       driver, PTR_ERR(acomp));
+			return PTR_ERR(acomp);
+		}
+		err = test_acomp(acomp, desc->suite.comp.comp.vecs,
+				 desc->suite.comp.decomp.vecs,
+				 desc->suite.comp.comp.count,
+				 desc->suite.comp.decomp.count);
+		crypto_free_acomp(acomp);
+	} else {
+		comp = crypto_alloc_comp(driver, type, mask);
+		if (IS_ERR(comp)) {
+			pr_err("alg: comp: Failed to load transform for %s: %ld\n",
+			       driver, PTR_ERR(comp));
+			return PTR_ERR(comp);
+		}
+
+		err = test_comp(comp, desc->suite.comp.comp.vecs,
+				desc->suite.comp.decomp.vecs,
+				desc->suite.comp.comp.count,
+				desc->suite.comp.decomp.count);
+
+		crypto_free_comp(comp);
 	}
-
-	err = test_comp(tfm, desc->suite.comp.comp.vecs,
-			desc->suite.comp.decomp.vecs,
-			desc->suite.comp.comp.count,
-			desc->suite.comp.decomp.count);
-
-	crypto_free_comp(tfm);
 	return err;
 }
 
