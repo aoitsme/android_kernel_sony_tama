@@ -61,7 +61,6 @@ static inline void release_thread(struct task_struct *dead_task)
 }
 
 #define cpu_relax()     barrier()
-#define cpu_relax_yield() cpu_relax()
 
 void default_idle(void);
 
