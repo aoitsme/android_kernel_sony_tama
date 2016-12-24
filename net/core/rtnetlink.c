@@ -42,7 +42,7 @@
 #include <linux/etherdevice.h>
 #include <linux/bpf.h>
 
-#include <asm/uaccess.h>
+#include <linux/uaccess.h>
 
 #include <linux/inet.h>
 #include <linux/netdevice.h>
