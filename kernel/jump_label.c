@@ -15,7 +15,6 @@
 #include <linux/static_key.h>
 #include <linux/jump_label_ratelimit.h>
 #include <linux/bug.h>
-#include <asm/sections.h>
 #include <linux/cpu.h>
 
 #ifdef HAVE_JUMP_LABEL
@@ -429,7 +428,7 @@ void __init jump_label_invalidate_init(void)
 	struct jump_entry *iter;
 
 	for (iter = iter_start; iter < iter_stop; iter++) {
-		if (init_section_contains((void *)(unsigned long)iter->code, 1))
+		if (init_kernel_text(iter->code))
 			iter->code = 0;
 	}
 }
