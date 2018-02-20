@@ -422,7 +422,7 @@ void __init jump_label_init(void)
 }
 
 /* Disable any jump label entries in __init/__exit code */
-void __init jump_label_invalidate_initmem(void)
+void __init jump_label_invalidate_init(void)
 {
 	struct jump_entry *iter_start = __start___jump_table;
 	struct jump_entry *iter_stop = __stop___jump_table;
