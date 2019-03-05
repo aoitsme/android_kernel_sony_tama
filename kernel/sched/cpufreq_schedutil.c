@@ -58,11 +58,11 @@ struct sugov_cpu {
 
 	bool iowait_boost_pending;
 	unsigned int iowait_boost;
-	unsigned int iowait_boost_max;
 	u64 last_update;
 
 	/* The fields below are only needed when sharing a policy. */
 	unsigned long bw_dl;
+	unsigned long min;
 	unsigned long max;
 	unsigned int flags;
 	unsigned int cpu;
@@ -298,7 +298,7 @@ static unsigned long sugov_get_util(struct sugov_cpu *sg_cpu)
  * @set_iowait_boost: true if an IO boost has been requested
  *
  * Disable the IO wait boost after more than a tick since the CPU's last
- * update. If a new boost is requested, restart at the minimum frequency instead
+ * update. If a new boost is requested, restart at the minimum boost instead
  * of doubling the old boost, to avoid overboosting sporadic IO wakeups.
  */
 static bool sugov_iowait_reset(struct sugov_cpu *sg_cpu, u64 time,
@@ -310,8 +310,7 @@ static bool sugov_iowait_reset(struct sugov_cpu *sg_cpu, u64 time,
 	if (delta_ns <= TICK_NSEC)
 		return false;
 
-	sg_cpu->iowait_boost = set_iowait_boost
-		? sg_cpu->sg_policy->policy->min : 0;
+	sg_cpu->iowait_boost = set_iowait_boost ? sg_cpu->min : 0;
 	sg_cpu->iowait_boost_pending = set_iowait_boost;
 
 	return true;
@@ -323,8 +322,8 @@ static bool sugov_iowait_reset(struct sugov_cpu *sg_cpu, u64 time,
  * @time: the update time from the caller
  * @flags: SCHED_CPUFREQ_IOWAIT if the task is waking up after an IO wait
  *
- * Frequent and successive IO wakeups double the boost, from the minimum
- * frequency up to iowait_boost_max. Boost at most once before
+ * Frequent and successive IO wakeups double the boost, from sg_cpu->min
+ * up to SCHED_CAPACITY_SCALE. Boost at most once before
  * the next application, and restart at the minimum after an idle tick.
  */
 static void sugov_iowait_boost(struct sugov_cpu *sg_cpu, u64 time,
@@ -352,74 +351,58 @@ static void sugov_iowait_boost(struct sugov_cpu *sg_cpu, u64 time,
 
 	/* Double the boost at each request. */
 	if (sg_cpu->iowait_boost) {
-		sg_cpu->iowait_boost <<= 1;
-		if (sg_cpu->iowait_boost > sg_cpu->iowait_boost_max)
-			sg_cpu->iowait_boost = sg_cpu->iowait_boost_max;
+		sg_cpu->iowait_boost = min_t(unsigned int,
+					sg_cpu->iowait_boost << 1,
+					SCHED_CAPACITY_SCALE);
 		return;
 	}
 
 	/* First wakeup after IO: start with the minimum boost. */
-	sg_cpu->iowait_boost = sg_cpu->sg_policy->policy->min;
+	sg_cpu->iowait_boost = sg_cpu->min;
 }
 
 /**
  * sugov_iowait_apply() - Apply the IO boost to a CPU.
  * @sg_cpu: the sugov data for the CPU to boost
  * @time: the update time from the caller
- * @util: the utilization to boost, updated in place
- * @max: the utilization scale, updated in place if the boost is applied
+ * @util: the utilization to boost
+ * @max: the CPU capacity used to scale the normalized boost
  *
  * sugov_iowait_boost() increases the boost on IO wakeups. This function
  * halves it if no increase is pending, and disables it below the minimum.
  * Reset boosts older than a tick even when another CPU triggers a shared
  * policy update, so an idle sibling cannot retain a stale boost.
+ *
+ * Return: the greater of @util and the capacity-scaled, uclamp-limited boost.
  */
-static void sugov_iowait_apply(struct sugov_cpu *sg_cpu, u64 time,
-			       unsigned long *util, unsigned long *max)
+static unsigned long sugov_iowait_apply(struct sugov_cpu *sg_cpu, u64 time,
+				      unsigned long util, unsigned long max)
 {
-	unsigned int boost_util, boost_max;
+	unsigned long boost;
 
 	/* No boost currently required. */
 	if (!sg_cpu->iowait_boost)
-		return;
+		return util;
 
 	/* Reset boost if the CPU appears to have been idle enough. */
 	if (sugov_iowait_reset(sg_cpu, time, false))
-		return;
+		return util;
 
 	if (sg_cpu->iowait_boost_pending) {
 		sg_cpu->iowait_boost_pending = false;
 	} else {
 		/* Reduce an unrefreshed boost and disable it below the minimum. */
 		sg_cpu->iowait_boost >>= 1;
-		if (sg_cpu->iowait_boost < sg_cpu->sg_policy->policy->min) {
+		if (sg_cpu->iowait_boost < sg_cpu->min) {
 			sg_cpu->iowait_boost = 0;
-			return;
+			return util;
 		}
 	}
 
-	boost_util = sg_cpu->iowait_boost;
-	boost_max = sg_cpu->iowait_boost_max;
-
-	if (*util * boost_max < *max * boost_util) {
-		/*
-		 * iowait_boost is expressed in frequency units while uclamp
-		 * values use capacity units. Convert the requested boost
-		 * before clamping it and scale the result back.
-		 */
-		unsigned long boost_cap, clamped;
-
-		boost_cap = div_u64((u64)boost_util * SCHED_CAPACITY_SCALE,
-				    boost_max);
-		clamped = uclamp_rq_util_with(cpu_rq(sg_cpu->cpu), boost_cap,
-					      NULL);
-		if (clamped != boost_cap)
-			boost_util = div_u64((u64)clamped * boost_max,
-					     SCHED_CAPACITY_SCALE);
-
-		*util = boost_util;
-		*max = boost_max;
-	}
+	/* Convert the normalized boost to this CPU's capacity scale. */
+	boost = (sg_cpu->iowait_boost * max) >> SCHED_CAPACITY_SHIFT;
+	boost = uclamp_rq_util_with(cpu_rq(sg_cpu->cpu), boost, NULL);
+	return max(boost, util);
 }
 
 #ifdef CONFIG_NO_HZ_COMMON
@@ -490,7 +473,7 @@ static void sugov_update_single(struct update_util_data *hook, u64 time,
 	} else {
 		util = sugov_get_util(sg_cpu);
 		max = sg_cpu->max;
-		sugov_iowait_apply(sg_cpu, time, &util, &max);
+		util = sugov_iowait_apply(sg_cpu, time, util, max);
 		next_f = get_next_freq(sg_policy, util, max);
 		if (busy && next_f < sg_policy->next_freq &&
 		    sg_policy->next_freq != UINT_MAX) {
@@ -535,7 +518,7 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 
 		j_util = sugov_get_util(j_sg_cpu);
 		j_max = j_sg_cpu->max;
-		sugov_iowait_apply(j_sg_cpu, time, &j_util, &j_max);
+		j_util = sugov_iowait_apply(j_sg_cpu, time, j_util, j_max);
 		if (j_util * max > j_max * util) {
 			util = j_util;
 			max = j_max;
@@ -1022,7 +1005,9 @@ static int sugov_start(struct cpufreq_policy *policy)
 		sg_cpu->sg_policy = sg_policy;
 		sg_cpu->cpu = cpu;
 		sg_cpu->flags = 0;
-		sg_cpu->iowait_boost_max = policy->cpuinfo.max_freq;
+		sg_cpu->min =
+			(SCHED_CAPACITY_SCALE * policy->cpuinfo.min_freq) /
+			policy->cpuinfo.max_freq;
 	}
 
 	for_each_cpu(cpu, policy->cpus) {
