@@ -19,6 +19,8 @@
 #include "sched.h"
 #include "tune.h"
 
+#define IOWAIT_BOOST_MIN	(SCHED_CAPACITY_SCALE / 8)
+
 struct sugov_tunables {
 	struct gov_attr_set attr_set;
 	unsigned int up_rate_limit_us;
@@ -62,7 +64,6 @@ struct sugov_cpu {
 
 	/* The fields below are only needed when sharing a policy. */
 	unsigned long bw_dl;
-	unsigned long min;
 	unsigned long max;
 	unsigned int flags;
 	unsigned int cpu;
@@ -298,7 +299,7 @@ static unsigned long sugov_get_util(struct sugov_cpu *sg_cpu)
  * @set_iowait_boost: true if an IO boost has been requested
  *
  * Disable the IO wait boost after more than a tick since the CPU's last
- * update. If a new boost is requested, restart at the minimum boost instead
+ * update. If a new boost is requested, restart at IOWAIT_BOOST_MIN instead
  * of doubling the old boost, to avoid overboosting sporadic IO wakeups.
  */
 static bool sugov_iowait_reset(struct sugov_cpu *sg_cpu, u64 time,
@@ -310,7 +311,7 @@ static bool sugov_iowait_reset(struct sugov_cpu *sg_cpu, u64 time,
 	if (delta_ns <= TICK_NSEC)
 		return false;
 
-	sg_cpu->iowait_boost = set_iowait_boost ? sg_cpu->min : 0;
+	sg_cpu->iowait_boost = set_iowait_boost ? IOWAIT_BOOST_MIN : 0;
 	sg_cpu->iowait_boost_pending = set_iowait_boost;
 
 	return true;
@@ -322,7 +323,7 @@ static bool sugov_iowait_reset(struct sugov_cpu *sg_cpu, u64 time,
  * @time: the update time from the caller
  * @flags: SCHED_CPUFREQ_IOWAIT if the task is waking up after an IO wait
  *
- * Frequent and successive IO wakeups double the boost, from sg_cpu->min
+ * Frequent and successive IO wakeups double the boost, from IOWAIT_BOOST_MIN
  * up to SCHED_CAPACITY_SCALE. Boost at most once before
  * the next application, and restart at the minimum after an idle tick.
  */
@@ -358,7 +359,7 @@ static void sugov_iowait_boost(struct sugov_cpu *sg_cpu, u64 time,
 	}
 
 	/* First wakeup after IO: start with the minimum boost. */
-	sg_cpu->iowait_boost = sg_cpu->min;
+	sg_cpu->iowait_boost = IOWAIT_BOOST_MIN;
 }
 
 /**
@@ -393,7 +394,7 @@ static unsigned long sugov_iowait_apply(struct sugov_cpu *sg_cpu, u64 time,
 	} else {
 		/* Reduce an unrefreshed boost and disable it below the minimum. */
 		sg_cpu->iowait_boost >>= 1;
-		if (sg_cpu->iowait_boost < sg_cpu->min) {
+		if (sg_cpu->iowait_boost < IOWAIT_BOOST_MIN) {
 			sg_cpu->iowait_boost = 0;
 			return util;
 		}
@@ -1005,9 +1006,6 @@ static int sugov_start(struct cpufreq_policy *policy)
 		sg_cpu->sg_policy = sg_policy;
 		sg_cpu->cpu = cpu;
 		sg_cpu->flags = 0;
-		sg_cpu->min =
-			(SCHED_CAPACITY_SCALE * policy->cpuinfo.min_freq) /
-			policy->cpuinfo.max_freq;
 	}
 
 	for_each_cpu(cpu, policy->cpus) {
