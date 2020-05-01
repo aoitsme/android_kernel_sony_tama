@@ -707,6 +707,9 @@ static int fq_change(struct Qdisc *sch, struct nlattr *opt)
 	if (tb[TCA_FQ_INITIAL_QUANTUM] &&
 	    nla_get_u32(tb[TCA_FQ_INITIAL_QUANTUM]) > INT_MAX)
 		return -EINVAL;
+	/* TCP in this tree uses socket rates, not delivery timestamps. */
+	if (tb[TCA_FQ_HORIZON] || tb[TCA_FQ_HORIZON_DROP])
+		return -EOPNOTSUPP;
 	if (tb[TCA_FQ_TIMER_SLACK] &&
 	    nla_len(tb[TCA_FQ_TIMER_SLACK]) != sizeof(u32))
 		return -EINVAL;
@@ -881,7 +884,7 @@ nla_put_failure:
 static int fq_dump_stats(struct Qdisc *sch, struct gnet_dump *d)
 {
 	struct fq_sched_data *q = qdisc_priv(sch);
-	struct tc_fq_qd_stats st;
+	struct tc_fq_qd_stats st = { 0 };
 
 	sch_tree_lock(sch);
 
