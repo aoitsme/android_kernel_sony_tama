@@ -1969,11 +1969,21 @@ unsigned int cpufreq_driver_fast_switch(struct cpufreq_policy *policy,
 					unsigned int target_freq)
 {
 	int ret;
+	int cpu;
+
 	target_freq = clamp_val(target_freq, policy->min, policy->max);
 
-        ret = cpufreq_driver->fast_switch(policy, target_freq);
-	if (ret)
-		cpufreq_times_record_transition(policy, ret);
+	ret = cpufreq_driver->fast_switch(policy, target_freq);
+	if (!ret)
+		return 0;
+
+	policy->cur = ret;
+	cpufreq_times_record_transition(policy, ret);
+
+	if (trace_cpu_frequency_enabled()) {
+		for_each_cpu(cpu, policy->cpus)
+			trace_cpu_frequency(ret, cpu);
+	}
 
 	return ret;
 }
