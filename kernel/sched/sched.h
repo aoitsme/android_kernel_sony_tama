@@ -3443,3 +3443,22 @@ static inline unsigned long cpu_util_cfs(struct rq *rq)
 	return util;
 }
 #endif /* CONFIG_SMP */
+
+#if defined(CONFIG_UCLAMP_TASK) && defined(CONFIG_SMP)
+/* Is the rq being capped/throttled by uclamp_max? */
+static inline bool uclamp_rq_is_capped(struct rq *rq)
+{
+	unsigned long rq_util;
+	unsigned long max_util;
+
+	if (!static_branch_likely(&sched_uclamp_used))
+		return false;
+
+	rq_util = cpu_util_cfs(rq) + cpu_util_rt(rq);
+	max_util = uclamp_rq_get(rq, UCLAMP_MAX);
+
+	return max_util != SCHED_CAPACITY_SCALE && rq_util >= max_util;
+}
+#else
+static inline bool uclamp_rq_is_capped(struct rq *rq) { return false; }
+#endif
