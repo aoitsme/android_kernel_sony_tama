@@ -704,6 +704,9 @@ static int fq_change(struct Qdisc *sch, struct nlattr *opt)
 	if (err < 0)
 		return err;
 
+	if (tb[TCA_FQ_INITIAL_QUANTUM] &&
+	    nla_get_u32(tb[TCA_FQ_INITIAL_QUANTUM]) > INT_MAX)
+		return -EINVAL;
 	if (tb[TCA_FQ_TIMER_SLACK] &&
 	    nla_len(tb[TCA_FQ_TIMER_SLACK]) != sizeof(u32))
 		return -EINVAL;
