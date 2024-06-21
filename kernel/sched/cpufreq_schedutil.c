@@ -369,16 +369,27 @@ static void sugov_iowait_boost(struct sugov_cpu *sg_cpu, unsigned long *util,
 }
 
 #ifdef CONFIG_NO_HZ_COMMON
-static bool sugov_cpu_is_busy(struct sugov_cpu *sg_cpu)
+static bool sugov_hold_freq(struct sugov_cpu *sg_cpu)
 {
-	unsigned long idle_calls = tick_nohz_get_idle_calls_cpu(sg_cpu->cpu);
-	bool ret = idle_calls == sg_cpu->saved_idle_calls;
+	unsigned long idle_calls;
+	bool ret;
+
+	/* If capped by uclamp_max, always update to be in compliance. */
+	if (uclamp_rq_is_capped(cpu_rq(sg_cpu->cpu)))
+		return false;
+
+	/*
+	 * Maintain the frequency if the CPU has not been idle recently, as
+	 * reduction is likely to be premature.
+	 */
+	idle_calls = tick_nohz_get_idle_calls_cpu(sg_cpu->cpu);
+	ret = idle_calls == sg_cpu->saved_idle_calls;
 
 	sg_cpu->saved_idle_calls = idle_calls;
 	return ret;
 }
 #else
-static inline bool sugov_cpu_is_busy(struct sugov_cpu *sg_cpu) { return false; }
+static inline bool sugov_hold_freq(struct sugov_cpu *sg_cpu) { return false; }
 #endif /* CONFIG_NO_HZ_COMMON */
 
 /*
@@ -416,7 +427,7 @@ static void sugov_update_single(struct update_util_data *hook, u64 time,
 
 	/* Limits may have changed, don't skip frequency update */
 	busy = use_pelt() && !sg_policy->need_freq_update &&
-	       sugov_cpu_is_busy(sg_cpu);
+	       sugov_hold_freq(sg_cpu);
 
 	if (flags & SCHED_CPUFREQ_RT) {
 		/* clear cache when it's bypassed */
@@ -427,14 +438,7 @@ static void sugov_update_single(struct update_util_data *hook, u64 time,
 		max = sg_cpu->max;
 		sugov_iowait_boost(sg_cpu, &util, &max);
 		next_f = get_next_freq(sg_policy, util, max);
-		/*
-		 * Do not reduce the frequency if the CPU has not been idle
-		 * recently, as the reduction is likely to be premature then.
-		 *
-		 * Except when the rq is capped by uclamp_max.
-		 */
-		if (!uclamp_rq_is_capped(cpu_rq(sg_cpu->cpu)) &&
-		    busy && next_f < sg_policy->next_freq &&
+		if (busy && next_f < sg_policy->next_freq &&
 		    sg_policy->next_freq != UINT_MAX) {
 			next_f = sg_policy->next_freq;
 			/* Restore cached freq as next_freq has changed */
