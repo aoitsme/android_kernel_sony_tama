@@ -900,7 +900,8 @@ static int fq_change(struct Qdisc *sch, struct nlattr *opt)
 	    nla_get_u32(tb[TCA_FQ_INITIAL_QUANTUM]) > INT_MAX)
 		return -EINVAL;
 	/* TCP in this tree uses socket rates, not delivery timestamps. */
-	if (tb[TCA_FQ_HORIZON] || tb[TCA_FQ_HORIZON_DROP])
+	if (tb[TCA_FQ_HORIZON] || tb[TCA_FQ_HORIZON_DROP] ||
+	    tb[TCA_FQ_OFFLOAD_HORIZON])
 		return -EOPNOTSUPP;
 	if (tb[TCA_FQ_TIMER_SLACK] &&
 	    nla_len(tb[TCA_FQ_TIMER_SLACK]) != sizeof(u32))
