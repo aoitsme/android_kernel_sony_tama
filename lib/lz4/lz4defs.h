@@ -35,6 +35,7 @@
  *	Sven Schmidt <4sschmid@informatik.uni-hamburg.de>
  */
 
+#include <linux/lz4.h>
 #include <asm/unaligned.h>
 #include <linux/string.h> /* memset, memcpy */
 
@@ -79,7 +80,6 @@ typedef uintptr_t uptrval;
  *	Constants
  **************************************/
 #define LZ4_DISTANCE_ABSOLUTE_MAX 65535
-#define LZ4_DISTANCE_MAX 65535
 #define MINMATCH 4
 
 #define WILDCOPYLENGTH 8
