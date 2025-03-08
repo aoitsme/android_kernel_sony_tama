@@ -228,11 +228,14 @@ static int ZSTD_rowMatchFinderUsed(const ZSTD_strategy strategy, const ZSTD_Para
 /* Returns row matchfinder usage given an initial mode and cParams */
 static ZSTD_ParamSwitch_e ZSTD_resolveRowMatchFinderMode(ZSTD_ParamSwitch_e mode,
                                                          const ZSTD_compressionParameters* const cParams) {
+    /* The kernel does not use SIMD. 128 KiB is a common size in Btrfs.
+     * The row match finder is slower for this size without SIMD, so disable it.
+     */
+    const unsigned int kWindowLogLowerBound = 17;
     if (mode != ZSTD_ps_auto) return mode; /* if requested enabled, but no SIMD, we still will use row matchfinder */
     mode = ZSTD_ps_disable;
     if (!ZSTD_rowMatchFinderSupported(cParams->strategy)) return mode;
-    if (cParams->windowLog > 14) mode = ZSTD_ps_enable;
-    return mode;
+    return cParams->windowLog > kWindowLogLowerBound ? ZSTD_ps_enable : mode;
 }
 
 /* Returns block splitter usage (generally speaking, when using slower/stronger compression modes) */
