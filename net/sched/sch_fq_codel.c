@@ -384,6 +384,8 @@ static void fq_codel_reset(struct Qdisc *sch)
 	}
 	memset(q->backlogs, 0, q->flows_cnt * sizeof(u32));
 	q->memory_usage = 0;
+	q->cstats.drop_count = 0;
+	q->cstats.drop_len = 0;
 }
 
 static const struct nla_policy fq_codel_policy[TCA_FQ_CODEL_MAX + 1] = {
@@ -402,6 +404,7 @@ static const struct nla_policy fq_codel_policy[TCA_FQ_CODEL_MAX + 1] = {
 
 static int fq_codel_change(struct Qdisc *sch, struct nlattr *opt)
 {
+	unsigned int dropped_pkts = 0, dropped_bytes = 0;
 	struct fq_codel_sched_data *q = qdisc_priv(sch);
 	struct nlattr *tb[TCA_FQ_CODEL_MAX + 1];
 	u32 quantum = 0;
@@ -475,15 +478,13 @@ static int fq_codel_change(struct Qdisc *sch, struct nlattr *opt)
 		WRITE_ONCE(q->memory_limit,
 			   min(1U << 31, nla_get_u32(tb[TCA_FQ_CODEL_MEMORY_LIMIT])));
 
-	while (sch->q.qlen > sch->limit ||
-	       q->memory_usage > q->memory_limit) {
-		struct sk_buff *skb = fq_codel_dequeue(sch);
+	while ((sch->q.qlen > sch->limit || q->memory_usage > q->memory_limit) &&
+	       qdisc_trim_one(sch, &dropped_bytes))
+		dropped_pkts++;
 
-		q->cstats.drop_len += qdisc_pkt_len(skb);
-		rtnl_kfree_skbs(skb, skb);
-		q->cstats.drop_count++;
-	}
-	qdisc_tree_reduce_backlog(sch, q->cstats.drop_count, q->cstats.drop_len);
+	/* Include CoDel drops deferred when the last flow emptied. */
+	qdisc_tree_reduce_backlog(sch, dropped_pkts + q->cstats.drop_count,
+				  dropped_bytes + q->cstats.drop_len);
 	q->cstats.drop_count = 0;
 	q->cstats.drop_len = 0;
 

@@ -776,6 +776,32 @@ static inline struct sk_buff *qdisc_dequeue_peeked(struct Qdisc *sch)
 	return skb;
 }
 
+/* Trim one accounted entry during ->change(), including packets already
+ * dequeued for peek or requeue.  A requeued GSO chain counts as one entry
+ * in 4.9, but all of its skbs have to be released together.
+ */
+static inline bool qdisc_trim_one(struct Qdisc *sch, unsigned int *bytes)
+{
+	struct sk_buff *skb, *tail;
+
+	if (!sch->gso_skb && sch->skb_bad_txq) {
+		skb = sch->skb_bad_txq;
+		sch->skb_bad_txq = NULL;
+		qdisc_qstats_backlog_dec(sch, skb);
+		qdisc_qlen_dec(sch);
+	} else {
+		skb = qdisc_dequeue_peeked(sch);
+		if (!skb)
+			return false;
+	}
+	*bytes += qdisc_pkt_len(skb);
+	tail = skb;
+	while (tail->next)
+		tail = tail->next;
+	rtnl_kfree_skbs(skb, tail);
+	return true;
+}
+
 static inline void __qdisc_reset_queue(struct qdisc_skb_head *qh)
 {
 	/*
