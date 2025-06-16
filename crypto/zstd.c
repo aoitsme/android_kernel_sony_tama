@@ -15,25 +15,27 @@
 #include <linux/zstd.h>
 #include <crypto/internal/scompress.h>
 
-#define ZSTD_DEF_LEVEL	3
+#define ZSTD_DEF_LEVEL		3
+#define ZSTD_MAX_WINDOWLOG	18
+#define ZSTD_MAX_SIZE		BIT(ZSTD_MAX_WINDOWLOG)
 
 struct zstd_ctx {
 	zstd_cctx *cctx;
 	zstd_dctx *dctx;
 	void *cwksp;
 	void *dwksp;
+	zstd_parameters params;
 };
-
-static zstd_parameters zstd_params(void)
-{
-	return zstd_get_params(ZSTD_DEF_LEVEL, 0);
-}
 
 static int zstd_comp_init(struct zstd_ctx *ctx)
 {
 	int ret = 0;
-	const zstd_parameters params = zstd_params();
-	const size_t wksp_size = zstd_cctx_workspace_bound(&params.cParams);
+	size_t wksp_size;
+
+	ctx->params = zstd_get_params(ZSTD_DEF_LEVEL, ZSTD_MAX_SIZE);
+	wksp_size = zstd_cctx_workspace_bound(&ctx->params.cParams);
+	if (!wksp_size || zstd_is_error(wksp_size))
+		return -EINVAL;
 
 	ctx->cwksp = vzalloc(wksp_size);
 	if (!ctx->cwksp) {
@@ -152,9 +154,9 @@ static int __zstd_compress(const u8 *src, unsigned int slen,
 {
 	size_t out_len;
 	struct zstd_ctx *zctx = ctx;
-	const zstd_parameters params = zstd_params();
 
-	out_len = zstd_compress_cctx(zctx->cctx, dst, *dlen, src, slen, &params);
+	out_len = zstd_compress_cctx(zctx->cctx, dst, *dlen, src, slen,
+				      &zctx->params);
 	if (zstd_is_error(out_len))
 		return -EINVAL;
 	*dlen = out_len;
