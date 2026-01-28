@@ -216,7 +216,7 @@ unsigned int sysctl_timer_migration = 1;
 
 void timers_update_migration(bool update_nohz)
 {
-	bool on = sysctl_timer_migration && tick_nohz_active;
+	bool on = sysctl_timer_migration && tick_nohz_is_active();
 	unsigned int cpu;
 
 	/* Avoid the loop, if nothing to update */
