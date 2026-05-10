@@ -262,6 +262,16 @@ static inline int qdisc_qlen(const struct Qdisc *q)
 	return q->q.qlen;
 }
 
+static inline void qdisc_qlen_inc(struct Qdisc *q)
+{
+	WRITE_ONCE(q->q.qlen, q->q.qlen + 1);
+}
+
+static inline void qdisc_qlen_dec(struct Qdisc *q)
+{
+	WRITE_ONCE(q->q.qlen, q->q.qlen - 1);
+}
+
 static inline struct qdisc_skb_cb *qdisc_skb_cb(const struct sk_buff *skb)
 {
 	return (struct qdisc_skb_cb *)skb->cb;
@@ -733,7 +743,7 @@ static inline struct sk_buff *qdisc_peek_dequeued(struct Qdisc *sch)
 		if (sch->gso_skb) {
 			/* it's still part of the queue */
 			qdisc_qstats_backlog_inc(sch, sch->gso_skb);
-			sch->q.qlen++;
+			qdisc_qlen_inc(sch);
 		}
 	}
 
@@ -748,7 +758,7 @@ static inline struct sk_buff *qdisc_dequeue_peeked(struct Qdisc *sch)
 	if (skb) {
 		sch->gso_skb = NULL;
 		qdisc_qstats_backlog_dec(sch, skb);
-		sch->q.qlen--;
+		qdisc_qlen_dec(sch);
 	} else {
 		skb = sch->dequeue(sch);
 	}
