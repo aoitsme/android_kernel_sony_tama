@@ -101,6 +101,7 @@ static unsigned int fq_codel_classify(struct sk_buff *skb, struct Qdisc *sch,
 		case TC_ACT_QUEUED:
 			*qerr = NET_XMIT_SUCCESS | __NET_XMIT_STOLEN;
 			/* fall through */
+		case TC_ACT_REDIRECT:
 		case TC_ACT_SHOT:
 			return 0;
 		}
