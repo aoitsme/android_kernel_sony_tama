@@ -906,7 +906,7 @@ static int fq_change(struct Qdisc *sch, struct nlattr *opt)
 		return err;
 
 	if (tb[TCA_FQ_INITIAL_QUANTUM] &&
-	    nla_get_u32(tb[TCA_FQ_INITIAL_QUANTUM]) > INT_MAX)
+	    nla_get_u32(tb[TCA_FQ_INITIAL_QUANTUM]) > (1 << 20))
 		return -EINVAL;
 	/* TCP in this tree uses socket rates, not delivery timestamps. */
 	if (tb[TCA_FQ_HORIZON] || tb[TCA_FQ_HORIZON_DROP] ||
@@ -937,15 +937,11 @@ static int fq_change(struct Qdisc *sch, struct nlattr *opt)
 			   nla_get_u32(tb[TCA_FQ_FLOW_PLIMIT]));
 
 	if (tb[TCA_FQ_QUANTUM]) {
-		u32 quantum = nla_get_u32(tb[TCA_FQ_QUANTUM]);
+		u32 quantum = clamp_t(u32, nla_get_u32(tb[TCA_FQ_QUANTUM]),
+				     256, 1 << 20);
 
-		if (quantum > 0 && quantum <= (1 << 20)) {
-			WRITE_ONCE(q->quantum, quantum);
-		} else {
-			err = -EINVAL;
-		}
+		WRITE_ONCE(q->quantum, quantum);
 	}
-
 	if (tb[TCA_FQ_INITIAL_QUANTUM])
 		WRITE_ONCE(q->initial_quantum,
 			   nla_get_u32(tb[TCA_FQ_INITIAL_QUANTUM]));
@@ -1038,7 +1034,7 @@ static int fq_init(struct Qdisc *sch, struct nlattr *opt)
 	sch->limit		= 10000;
 	q->flow_plimit		= 100;
 	mtu = clamp_t(u32, psched_mtu(qdisc_dev(sch)), 1, 1 << 20);
-	q->quantum		= min_t(u32, 2 * mtu, 1 << 20);
+	q->quantum		= clamp_t(u32, 2 * mtu, 256, 1 << 20);
 	q->initial_quantum	= min_t(u32, 10 * mtu, 1 << 20);
 	q->flow_refill_delay	= msecs_to_jiffies(40);
 	q->flow_max_rate	= ~0U;
