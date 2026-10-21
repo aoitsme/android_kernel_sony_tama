@@ -157,8 +157,11 @@ static int __zstd_compress(const u8 *src, unsigned int slen,
 
 	out_len = zstd_compress_cctx(zctx->cctx, dst, *dlen, src, slen,
 				      &zctx->params);
-	if (zstd_is_error(out_len))
+	if (zstd_is_error(out_len)) {
+		if (zstd_get_error_code(out_len) == ZSTD_error_dstSize_tooSmall)
+			return -ENOSPC;
 		return -EINVAL;
+	}
 	*dlen = out_len;
 	return 0;
 }
