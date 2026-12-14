@@ -229,61 +229,6 @@ static unsigned int get_next_freq(struct sugov_policy *sg_policy,
 	return cpufreq_driver_resolve_freq(policy, freq);
 }
 
-static unsigned long sugov_get_util(struct sugov_cpu *sg_cpu)
-{
-	struct rq *rq = cpu_rq(sg_cpu->cpu);
-	unsigned long util, irq, max;
-
-	sg_cpu->max = max = arch_scale_cpu_capacity(NULL, sg_cpu->cpu);
-	sg_cpu->bw_dl = cpu_bw_dl(rq);
-
-	irq = cpu_util_irq(rq);
-
-	if (unlikely(irq >= max))
-		return max;
-
-	/* Sum rq utilization */
-	util = cpu_util_cfs(rq);
-	util += cpu_util_rt(rq);
-
-#ifdef CONFIG_UCLAMP_TASK
-	util = uclamp_rq_util_with(rq, util, NULL);
-#endif
-
-	/*
-	 * Interrupt time is not seen by RQS utilization so we can compare
-	 * them with the CPU capacity
-	 */
-	if ((util + cpu_util_dl(rq)) >= max)
-		return max;
-
-	/*
-	 * As there is still idle time on the CPU, we need to compute the
-	 * utilization level of the CPU.
-	 *
-	 * Bandwidth required by DEADLINE must always be granted while, for
-	 * FAIR and RT, we use blocked utilization of IDLE CPUs as a mechanism
-	 * to gracefully reduce the frequency when no tasks show up for longer
-	 * periods of time.
-	 *
-	 * Ideally we would like to set util_dl as min/guaranteed freq and
-	 * util_cfs + util_dl as requested freq. However, cpufreq is not yet
-	 * ready for such an interface. So, we only do the latter for now.
-	 */
-
-	/* Weight RQS utilization to normal context window */
-	util *= (max - irq);
-	util /= max;
-
-	/* Add interrupt utilization */
-	util += irq;
-
-	/* Add DL bandwidth requirement */
-	util += sg_cpu->bw_dl;
-
-	return min(max, util);
-}
-
 /**
  * sugov_iowait_reset() - Reset the IO boost status of a CPU.
  * @sg_cpu: the sugov data for the CPU to boost
@@ -358,7 +303,6 @@ static void sugov_iowait_boost(struct sugov_cpu *sg_cpu, u64 time,
  * sugov_iowait_apply() - Apply the IO boost to a CPU.
  * @sg_cpu: the sugov data for the CPU to boost
  * @time: the update time from the caller
- * @util: the utilization to boost
  * @max: the CPU capacity used to scale the normalized boost
  *
  * sugov_iowait_boost() increases the boost on IO wakeups. This function
@@ -366,20 +310,24 @@ static void sugov_iowait_boost(struct sugov_cpu *sg_cpu, u64 time,
  * Reset boosts older than a tick even when another CPU triggers a shared
  * policy update, so an idle sibling cannot retain a stale boost.
  *
- * Return: the greater of @util and the capacity-scaled, uclamp-limited boost.
+ * Return: the capacity-scaled boost, before applying runqueue clamps.
  */
 static unsigned long sugov_iowait_apply(struct sugov_cpu *sg_cpu, u64 time,
-				      unsigned long util, unsigned long max)
+				      unsigned long max)
 {
-	unsigned long boost;
-
 	/* No boost currently required. */
 	if (!sg_cpu->iowait_boost)
-		return util;
+		return 0;
+
+	if (!sg_cpu->sg_policy->tunables->iowait_boost_enable) {
+		sg_cpu->iowait_boost = 0;
+		sg_cpu->iowait_boost_pending = false;
+		return 0;
+	}
 
 	/* Reset boost if the CPU appears to have been idle enough. */
 	if (sugov_iowait_reset(sg_cpu, time, false))
-		return util;
+		return 0;
 
 	if (sg_cpu->iowait_boost_pending) {
 		sg_cpu->iowait_boost_pending = false;
@@ -388,14 +336,69 @@ static unsigned long sugov_iowait_apply(struct sugov_cpu *sg_cpu, u64 time,
 		sg_cpu->iowait_boost >>= 1;
 		if (sg_cpu->iowait_boost < IOWAIT_BOOST_MIN) {
 			sg_cpu->iowait_boost = 0;
-			return util;
+			return 0;
 		}
 	}
 
 	/* Convert the normalized boost to this CPU's capacity scale. */
-	boost = (sg_cpu->iowait_boost * max) >> SCHED_CAPACITY_SHIFT;
-	boost = uclamp_rq_util_with(cpu_rq(sg_cpu->cpu), boost, NULL);
-	return max(boost, util);
+	return (sg_cpu->iowait_boost * max) >> SCHED_CAPACITY_SHIFT;
+}
+
+static unsigned long sugov_get_util(struct sugov_cpu *sg_cpu, u64 time)
+{
+	struct rq *rq = cpu_rq(sg_cpu->cpu);
+	unsigned long util, irq, max, boost;
+
+	sg_cpu->max = max = arch_scale_cpu_capacity(NULL, sg_cpu->cpu);
+	sg_cpu->bw_dl = cpu_bw_dl(rq);
+	boost = sugov_iowait_apply(sg_cpu, time, max);
+
+	irq = cpu_util_irq(rq);
+
+	if (unlikely(irq >= max))
+		return max;
+
+	/* Sum rq utilization */
+	util = cpu_util_cfs(rq);
+	util += cpu_util_rt(rq);
+	util = max(util, boost);
+
+#ifdef CONFIG_UCLAMP_TASK
+	util = uclamp_rq_util_with(rq, util, NULL);
+#endif
+
+	/*
+	 * Interrupt time is not seen by RQS utilization so we can compare
+	 * them with the CPU capacity
+	 */
+	if ((util + cpu_util_dl(rq)) >= max)
+		return max;
+
+	/*
+	 * As there is still idle time on the CPU, we need to compute the
+	 * utilization level of the CPU.
+	 *
+	 * Bandwidth required by DEADLINE must always be granted while, for
+	 * FAIR and RT, we use blocked utilization of IDLE CPUs as a mechanism
+	 * to gracefully reduce the frequency when no tasks show up for longer
+	 * periods of time.
+	 *
+	 * Ideally we would like to set util_dl as min/guaranteed freq and
+	 * util_cfs + util_dl as requested freq. However, cpufreq is not yet
+	 * ready for such an interface. So, we only do the latter for now.
+	 */
+
+	/* Weight RQS utilization to normal context window */
+	util *= (max - irq);
+	util /= max;
+
+	/* Add interrupt utilization */
+	util += irq;
+
+	/* Add DL bandwidth requirement */
+	util += sg_cpu->bw_dl;
+
+	return min(max, util);
 }
 
 #ifdef CONFIG_NO_HZ_COMMON
@@ -464,9 +467,8 @@ static void sugov_update_single(struct update_util_data *hook, u64 time,
 		sg_policy->cached_raw_freq = 0;
 		next_f = policy->cpuinfo.max_freq;
 	} else {
-		util = sugov_get_util(sg_cpu);
+		util = sugov_get_util(sg_cpu, time);
 		max = sg_cpu->max;
-		util = sugov_iowait_apply(sg_cpu, time, util, max);
 		next_f = get_next_freq(sg_policy, util, max);
 		if (busy && next_f < sg_policy->next_freq &&
 		    sg_policy->next_freq != UINT_MAX) {
@@ -523,9 +525,8 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 			return policy->cpuinfo.max_freq;
 		}
 
-		j_util = sugov_get_util(j_sg_cpu);
+		j_util = sugov_get_util(j_sg_cpu, time);
 		j_max = j_sg_cpu->max;
-		j_util = sugov_iowait_apply(j_sg_cpu, time, j_util, j_max);
 		if (j_util * max > j_max * util) {
 			util = j_util;
 			max = j_max;
@@ -550,7 +551,6 @@ static void sugov_update_shared(struct update_util_data *hook, u64 time,
 	raw_spin_lock(&sg_policy->update_lock);
 
 	ignore_dl_rate_limit(sg_cpu);
-	sugov_get_util(sg_cpu);
 	sg_cpu->flags = flags;
 
 	sugov_iowait_boost(sg_cpu, time, flags);
