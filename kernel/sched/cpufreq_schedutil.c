@@ -318,7 +318,7 @@ static bool sugov_cpu_is_busy(struct sugov_cpu *sg_cpu)
 	if (!tick_nohz_is_active())
 		return false;
 
-	idle_calls = tick_nohz_get_idle_calls();
+	idle_calls = tick_nohz_get_idle_calls_cpu(sg_cpu->cpu);
 	ret = idle_calls == sg_cpu->saved_idle_calls;
 
 	sg_cpu->saved_idle_calls = idle_calls;
