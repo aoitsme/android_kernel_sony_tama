@@ -72,6 +72,7 @@
 
 #if IS_ENABLED(CONFIG_NF_CONNTRACK)
 #include <net/netfilter/nf_conntrack_core.h>
+#include <net/netfilter/nf_conntrack_zones.h>
 #endif
 
 #define CAKE_SET_WAYS (8)
@@ -198,7 +199,6 @@ struct cake_tin_data {
 
 struct cake_sched_data {
 	struct tcf_proto __rcu *filter_list; /* optional external classifier */
-	struct tcf_block *block;
 	struct cake_tin_data *tins;
 
 	struct cake_heap_entry overflow_heap[CAKE_QUEUES * CAKE_MAX_TINS];
@@ -588,15 +588,39 @@ static bool cake_update_flowkeys(struct flow_keys *keys,
 				 const struct sk_buff *skb)
 {
 #if IS_ENABLED(CONFIG_NF_CONNTRACK)
-	struct nf_conntrack_tuple tuple = {};
-	bool rev = !skb->_nfct, upd = false;
+	struct nf_conntrack_tuple tuple;
+	enum ip_conntrack_info ctinfo;
+	bool rev, upd = false;
+	struct nf_conn *ct;
 	__be32 ip;
 
 	if (skb_protocol(skb, true) != htons(ETH_P_IP))
 		return false;
 
-	if (!nf_ct_get_tuple_skb(&tuple, skb))
-		return false;
+	ct = nf_ct_get(skb, &ctinfo);
+	rev = !ct;
+	if (ct) {
+		if (nf_ct_is_untracked(ct) || nf_ct_is_template(ct))
+			return false;
+		tuple = *nf_ct_tuple(ct, CTINFO2DIR(ctinfo));
+	} else {
+		const struct nf_conntrack_tuple_hash *hash;
+		struct net *net = dev_net(skb->dev);
+
+		/* Before conntrack on ingress, look up the wire tuple and
+		 * reverse the opposite direction to recover the internal host.
+		 */
+		if (!nf_ct_get_tuplepr(skb, skb_network_offset(skb),
+				       NFPROTO_IPV4, net, &tuple))
+			return false;
+		hash = nf_conntrack_find_get(net, &nf_ct_zone_dflt, &tuple);
+		if (!hash)
+			return false;
+
+		ct = nf_ct_tuplehash_to_ctrack(hash);
+		tuple = *nf_ct_tuple(ct, !hash->tuple.dst.dir);
+		nf_ct_put(ct);
+	}
 
 	ip = rev ? tuple.dst.u3.ip : tuple.src.u3.ip;
 	if (ip != keys->addrs.v4addrs.src) {
@@ -915,7 +939,7 @@ static struct sk_buff *dequeue_head(struct cake_flow *flow)
 
 	if (skb) {
 		flow->head = skb->next;
-		skb_mark_not_on_list(skb);
+		skb->next = NULL;
 	}
 
 	return skb;
@@ -1358,7 +1382,7 @@ found:
 	else
 		flow->head = elig_ack->next;
 
-	skb_mark_not_on_list(elig_ack);
+	elig_ack->next = NULL;
 
 	return elig_ack;
 }
@@ -1720,16 +1744,15 @@ static u32 cake_classify(struct Qdisc *sch, struct cake_tin_data **t,
 		goto hash;
 
 	*qerr = NET_XMIT_SUCCESS | __NET_XMIT_BYPASS;
-	result = tcf_classify(skb, filter, &res, false);
+	result = tc_classify(skb, filter, &res, false);
 
 	if (result >= 0) {
 #ifdef CONFIG_NET_CLS_ACT
 		switch (result) {
 		case TC_ACT_STOLEN:
 		case TC_ACT_QUEUED:
-		case TC_ACT_TRAP:
 			*qerr = NET_XMIT_SUCCESS | __NET_XMIT_STOLEN;
-			fallthrough;
+			/* fall through */
 		case TC_ACT_SHOT:
 			return 0;
 		}
@@ -1803,8 +1826,8 @@ static s32 cake_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 		if (IS_ERR_OR_NULL(segs))
 			return qdisc_drop(skb, sch, to_free);
 
-		skb_list_walk_safe(segs, segs, nskb) {
-			skb_mark_not_on_list(segs);
+		for (; segs; segs = nskb) {
+			nskb = segs->next;
 			qdisc_skb_cb(segs)->pkt_len = segs->len;
 			cobalt_set_enqueue_time(segs, now);
 			get_cobalt_cb(segs)->adjusted_len = cake_overhead(q,
@@ -2060,7 +2083,7 @@ begin:
 		 * - Highest-priority tin with queue and meeting schedule, or
 		 * - The earliest-scheduled tin with queue.
 		 */
-		ktime_t best_time = KTIME_MAX;
+		ktime_t best_time = ns_to_ktime(KTIME_MAX);
 		int tin, best_tin = 0;
 
 		for (tin = 0; tin < q->tin_cnt; tin++) {
@@ -2592,8 +2615,7 @@ static void cake_reconfigure(struct Qdisc *sch)
 				  q->buffer_config_limit));
 }
 
-static int cake_change(struct Qdisc *sch, struct nlattr *opt,
-		       struct netlink_ext_ack *extack)
+static int cake_change(struct Qdisc *sch, struct nlattr *opt)
 {
 	struct cake_sched_data *q = qdisc_priv(sch);
 	struct nlattr *tb[TCA_CAKE_MAX + 1];
@@ -2602,8 +2624,7 @@ static int cake_change(struct Qdisc *sch, struct nlattr *opt,
 	if (!opt)
 		return -EINVAL;
 
-	err = nla_parse_nested_deprecated(tb, TCA_CAKE_MAX, opt, cake_policy,
-					  extack);
+	err = nla_parse_nested(tb, TCA_CAKE_MAX, opt, cake_policy);
 	if (err < 0)
 		return err;
 
@@ -2613,8 +2634,6 @@ static int cake_change(struct Qdisc *sch, struct nlattr *opt,
 		q->flow_mode |= CAKE_FLOW_NAT_FLAG *
 			!!nla_get_u32(tb[TCA_CAKE_NAT]);
 #else
-		NL_SET_ERR_MSG_ATTR(extack, tb[TCA_CAKE_NAT],
-				    "No conntrack support in kernel");
 		return -EOPNOTSUPP;
 #endif
 	}
@@ -2722,12 +2741,11 @@ static void cake_destroy(struct Qdisc *sch)
 	struct cake_sched_data *q = qdisc_priv(sch);
 
 	qdisc_watchdog_cancel(&q->watchdog);
-	tcf_block_put(q->block);
+	tcf_destroy_chain(&q->filter_list);
 	kvfree(q->tins);
 }
 
-static int cake_init(struct Qdisc *sch, struct nlattr *opt,
-		     struct netlink_ext_ack *extack)
+static int cake_init(struct Qdisc *sch, struct nlattr *opt)
 {
 	struct cake_sched_data *q = qdisc_priv(sch);
 	int i, j, err;
@@ -2749,15 +2767,11 @@ static int cake_init(struct Qdisc *sch, struct nlattr *opt,
 	qdisc_watchdog_init(&q->watchdog, sch);
 
 	if (opt) {
-		err = cake_change(sch, opt, extack);
+		err = cake_change(sch, opt);
 
 		if (err)
 			return err;
 	}
-
-	err = tcf_block_get(&q->block, &q->filter_list, sch, extack);
-	if (err)
-		return err;
 
 	quantum_div[0] = ~0;
 	for (i = 1; i <= CAKE_QUEUES; i++)
@@ -2803,7 +2817,7 @@ static int cake_dump(struct Qdisc *sch, struct sk_buff *skb)
 	struct cake_sched_data *q = qdisc_priv(sch);
 	struct nlattr *opts;
 
-	opts = nla_nest_start_noflag(skb, TCA_OPTIONS);
+	opts = nla_nest_start(skb, TCA_OPTIONS);
 	if (!opts)
 		goto nla_put_failure;
 
@@ -2874,7 +2888,7 @@ nla_put_failure:
 
 static int cake_dump_stats(struct Qdisc *sch, struct gnet_dump *d)
 {
-	struct nlattr *stats = nla_nest_start_noflag(d->skb, TCA_STATS_APP);
+	struct nlattr *stats = nla_nest_start(d->skb, TCA_STATS_APP);
 	struct cake_sched_data *q = qdisc_priv(sch);
 	struct nlattr *tstats, *ts;
 	int i;
@@ -2904,7 +2918,7 @@ static int cake_dump_stats(struct Qdisc *sch, struct gnet_dump *d)
 #undef PUT_STAT_U32
 #undef PUT_STAT_U64
 
-	tstats = nla_nest_start_noflag(d->skb, TCA_CAKE_STATS_TIN_STATS);
+	tstats = nla_nest_start(d->skb, TCA_CAKE_STATS_TIN_STATS);
 	if (!tstats)
 		goto nla_put_failure;
 
@@ -2921,7 +2935,7 @@ static int cake_dump_stats(struct Qdisc *sch, struct gnet_dump *d)
 	for (i = 0; i < q->tin_cnt; i++) {
 		struct cake_tin_data *b = &q->tins[q->tin_order[i]];
 
-		ts = nla_nest_start_noflag(d->skb, i + 1);
+		ts = nla_nest_start(d->skb, i + 1);
 		if (!ts)
 			goto nla_put_failure;
 
@@ -2976,7 +2990,7 @@ static struct Qdisc *cake_leaf(struct Qdisc *sch, unsigned long arg)
 	return NULL;
 }
 
-static unsigned long cake_find(struct Qdisc *sch, u32 classid)
+static unsigned long cake_get(struct Qdisc *sch, u32 classid)
 {
 	return 0;
 }
@@ -2987,18 +3001,18 @@ static unsigned long cake_bind(struct Qdisc *sch, unsigned long parent,
 	return 0;
 }
 
-static void cake_unbind(struct Qdisc *q, unsigned long cl)
+static void cake_put(struct Qdisc *q, unsigned long cl)
 {
 }
 
-static struct tcf_block *cake_tcf_block(struct Qdisc *sch, unsigned long cl,
-					struct netlink_ext_ack *extack)
+static struct tcf_proto __rcu **cake_tcf_chain(struct Qdisc *sch,
+					       unsigned long cl)
 {
 	struct cake_sched_data *q = qdisc_priv(sch);
 
 	if (cl)
 		return NULL;
-	return q->block;
+	return &q->filter_list;
 }
 
 static int cake_dump_class(struct Qdisc *sch, unsigned long cl,
@@ -3041,7 +3055,7 @@ static int cake_dump_class_stats(struct Qdisc *sch, unsigned long cl,
 	if (flow) {
 		ktime_t now = ktime_get();
 
-		stats = nla_nest_start_noflag(d->skb, TCA_STATS_APP);
+		stats = nla_nest_start(d->skb, TCA_STATS_APP);
 		if (!stats)
 			return -1;
 
@@ -3110,10 +3124,11 @@ static void cake_walk(struct Qdisc *sch, struct qdisc_walker *arg)
 
 static const struct Qdisc_class_ops cake_class_ops = {
 	.leaf		=	cake_leaf,
-	.find		=	cake_find,
-	.tcf_block	=	cake_tcf_block,
+	.get		=	cake_get,
+	.put		=	cake_put,
+	.tcf_chain	=	cake_tcf_chain,
 	.bind_tcf	=	cake_bind,
-	.unbind_tcf	=	cake_unbind,
+	.unbind_tcf	=	cake_put,
 	.dump		=	cake_dump_class,
 	.dump_stats	=	cake_dump_class_stats,
 	.walk		=	cake_walk,
