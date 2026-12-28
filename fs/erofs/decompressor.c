@@ -218,6 +218,10 @@ static int z_erofs_lz4_decompress(struct z_erofs_decompress_req *rq, u8 *out)
 	if (rq->partial_decoding || !support_0padding)
 		ret = LZ4_decompress_safe_partial(src + inputmargin, out,
 				rq->inputsize, rq->outputsize, rq->outputsize);
+	else if (rq->inplace_io && maptype != 2)
+		/* Force C decoding: distinct virtual mappings can alias. */
+		ret = LZ4_decompress_safe_usingDict(src + inputmargin, out,
+				rq->inputsize, rq->outputsize, NULL, 0);
 	else
 		ret = LZ4_decompress_safe(src + inputmargin, out,
 					  rq->inputsize, rq->outputsize);

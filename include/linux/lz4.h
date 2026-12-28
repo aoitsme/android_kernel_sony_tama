@@ -47,149 +47,66 @@
 /*-************************************************************************
  *	CONSTANTS
  **************************************************************************/
-/*
- * LZ4_MEMORY_USAGE :
- * Memory usage formula : N->2^N Bytes
- * (examples : 10 -> 1KB; 12 -> 4KB ; 16 -> 64KB; 20 -> 1MB; etc.)
- * Increasing memory usage improves compression ratio
- * Reduced memory usage can improve speed, due to cache effect
- * Default value is 14, for 16KB, which nicely fits into Intel x86 L1 cache
- */
-#define LZ4_MEMORY_USAGE 14
-
+/* Slack after the decompressed data when the input is at the buffer end. */
 #define LZ4_DECOMPRESS_INPLACE_MARGIN(compressedSize) \
-	(((compressedSize) >> 8) + 32)
+	(((compressedSize) >> 8) + 65)
 
 #ifndef LZ4_DISTANCE_MAX
 #define LZ4_DISTANCE_MAX 65535	/* maximum history distance */
 #endif
 
 #define LZ4_MAX_INPUT_SIZE 0x7E000000 /* 2 113 929 216 bytes */
-#define LZ4_COMPRESSBOUND(isize)                                    \
+/* The vendored lz4.h also defines this bound. */
+#ifndef LZ4_COMPRESSBOUND
+#define LZ4_COMPRESSBOUND(isize) \
 	((unsigned int)(isize) > (unsigned int)LZ4_MAX_INPUT_SIZE ? \
-		 0 :                                                \
-		 (isize) + ((isize) / 255) + 16)
+	 0 : (isize) + ((isize) / 255) + 16)
+#endif
 
 #define LZ4_ACCELERATION_DEFAULT 1
 #define LZ4_ACCELERATION_MAX 65537
-#define LZ4_HASHLOG (LZ4_MEMORY_USAGE - 2)
-#define LZ4_HASHTABLESIZE (1 << LZ4_MEMORY_USAGE)
-#define LZ4_HASH_SIZE_U32 (1 << LZ4_HASHLOG)
 
 #define LZ4HC_MIN_CLEVEL 3
 #define LZ4HC_DEFAULT_CLEVEL 9
 #define LZ4HC_MAX_CLEVEL 16
-
-#define LZ4HC_DICTIONARY_LOGSIZE 16
-#define LZ4HC_MAXD (1 << LZ4HC_DICTIONARY_LOGSIZE)
-#define LZ4HC_MAXD_MASK (LZ4HC_MAXD - 1)
-#define LZ4HC_HASH_LOG (LZ4HC_DICTIONARY_LOGSIZE - 1)
-#define LZ4HC_HASHTABLESIZE (1 << LZ4HC_HASH_LOG)
-#define LZ4HC_HASH_MASK (LZ4HC_HASHTABLESIZE - 1)
-
-/*-************************************************************************
- *	STREAMING CONSTANTS AND STRUCTURES
- **************************************************************************/
-#define LZ4_STREAM_MINSIZE           \
-	((1UL << LZ4_MEMORY_USAGE) + \
-	 32) /* static size, for inter-version compatibility */
-
-#define LZ4_STREAMHCSIZE 262192
-#define LZ4_STREAMHCSIZE_SIZET (LZ4_STREAMHCSIZE / sizeof(size_t))
-
-/*! LZ4_stream_t :
- *  Never ever use below internal definitions directly !
- *  These definitions are not API/ABI safe, and may change in future versions.
- *  If you need static allocation, declare or allocate an LZ4_stream_t object.
-**/
+#define LZ4HC_OPT_MIN_CLEVEL 10
 
 /*
- * LZ4_stream_t - information structure to track an LZ4 stream.
+ * Allocate the workspace below instead of using sizeof() on these types.
+ * GNU89 builds cannot repeat the typedefs from the vendored headers.
  */
-typedef struct LZ4_stream_t_internal LZ4_stream_t_internal;
-struct LZ4_stream_t_internal {
-	uint32_t hashTable[LZ4_HASH_SIZE_U32];
-	const uint8_t *dictionary;
-	const LZ4_stream_t_internal *dictCtx;
-	uint32_t currentOffset;
-	uint32_t tableType;
-	uint32_t dictSize;
-	/* Implicit padding to ensure structure is aligned */
-};
-typedef union {
-	char minStateSize[LZ4_STREAM_MINSIZE];
-	LZ4_stream_t_internal internal_donotuse;
-} LZ4_stream_t;
+#ifndef LZ4_H_2983827168210
+typedef union LZ4_stream_u LZ4_stream_t;
+typedef union LZ4_streamDecode_u LZ4_streamDecode_t;
+#endif
+#ifndef LZ4_HC_H_19834876238432
+typedef union LZ4_streamHC_u LZ4_streamHC_t;
+#endif
 
-/*
- * LZ4_streamHC_t - information structure to track an LZ4HC stream.
- */
-typedef struct {
-	unsigned int hashTable[LZ4HC_HASHTABLESIZE];
-	unsigned short chainTable[LZ4HC_MAXD];
-	/* next block to continue on current prefix */
-	const unsigned char *end;
-	/* All index relative to this position */
-	const unsigned char *base;
-	/* alternate base for extDict */
-	const unsigned char *dictBase;
-	/* below that point, need extDict */
-	unsigned int dictLimit;
-	/* below that point, no more dict */
-	unsigned int lowLimit;
-	/* index from which to continue dict update */
-	unsigned int nextToUpdate;
-	unsigned int compressionLevel;
-} LZ4HC_CCtx_internal;
-typedef union {
-	size_t table[LZ4_STREAMHCSIZE_SIZET];
-	LZ4HC_CCtx_internal internal_donotuse;
-} LZ4_streamHC_t;
+/* Workspaces must be aligned to 8 bytes, as with kmalloc() or vmalloc(). */
+#define LZ4_MEM_COMPRESS	16416
+#define LZ4HC_MEM_COMPRESS	262200
+#define LZ4HC_MEM_COMPRESS_OPT	327784	/* includes optimal-parser workspace */
+#define LZ4_MEM_DECOMPRESS	32
 
-/*
- * LZ4_streamDecode_t - information structure to track an
- *	LZ4 stream during decompression.
+/**
+ * lz4hc_mem_compress() - Size of an LZ4HC workspace for a given level
+ * @compressionLevel: level passed to LZ4_compress_HC() or LZ4_resetStreamHC()
  *
- * init this structure using LZ4_setStreamDecode (or memset()) before first use
+ * Return: LZ4HC_MEM_COMPRESS_OPT for optimal-parser levels (10 and up), or
+ * LZ4HC_MEM_COMPRESS for other levels.
  */
-/*! LZ4_streamDecode_t :
- *  Never ever use below internal definitions directly !
- *  These definitions are not API/ABI safe, and may change in future versions.
- *  If you need static allocation, declare or allocate an LZ4_streamDecode_t object.
-**/
-typedef struct {
-	const uint8_t *externalDict;
-	const uint8_t *prefixEnd;
-	size_t extDictSize;
-	size_t prefixSize;
-} LZ4_streamDecode_t_internal;
-#define LZ4_STREAMDECODE_MINSIZE 32
-typedef union {
-	char minStateSize[LZ4_STREAMDECODE_MINSIZE];
-	LZ4_streamDecode_t_internal internal_donotuse;
-} LZ4_streamDecode_t;
+static inline size_t lz4hc_mem_compress(int compressionLevel)
+{
+	if (compressionLevel >= LZ4HC_OPT_MIN_CLEVEL)
+		return LZ4HC_MEM_COMPRESS_OPT;
 
-/*-************************************************************************
- *	SIZE OF STATE
- **************************************************************************/
-#define LZ4_MEM_COMPRESS sizeof(LZ4_stream_t)
-#define LZ4HC_MEM_COMPRESS LZ4_STREAMHCSIZE
+	return LZ4HC_MEM_COMPRESS;
+}
 
 /*-************************************************************************
  *	Compression Functions
  **************************************************************************/
-
-/**
- * LZ4_compressBound() - Max. output size in worst case szenarios
- * @isize: Size of the input data
- *
- * Return: Max. size LZ4 may output in a "worst case" szenario
- * (data not compressible)
- */
-static inline int LZ4_compressBound(size_t isize)
-{
-	return LZ4_COMPRESSBOUND(isize);
-}
 
 /**
  * LZ4_compress_default() - Compress data from source to dest
@@ -199,12 +116,12 @@ static inline int LZ4_compressBound(size_t isize)
  * @maxOutputSize: full or partial size of buffer 'dest'
  *	which must be already allocated
  * @wrkmem: address of the working memory.
- *	This requires 'workmem' of LZ4_MEM_COMPRESS.
+ *	This requires LZ4_MEM_COMPRESS bytes aligned to 8 bytes.
  *
  * Compresses 'sourceSize' bytes from buffer 'source'
  * into already allocated 'dest' buffer of size 'maxOutputSize'.
  * Compression is guaranteed to succeed if
- * 'maxOutputSize' >= LZ4_compressBound(inputSize).
+ * 'maxOutputSize' >= LZ4_COMPRESSBOUND(inputSize).
  * It also runs faster, so it's a recommended setting.
  * If the function cannot compress 'source' into a more limited 'dest' budget,
  * compression stops *immediately*, and the function result is zero.
@@ -225,7 +142,7 @@ int LZ4_compress_default(const char *source, char *dest, int inputSize,
  *	which must be already allocated
  * @acceleration: acceleration factor
  * @wrkmem: address of the working memory.
- *	This requires 'workmem' of LZ4_MEM_COMPRESS.
+ *	This requires LZ4_MEM_COMPRESS bytes aligned to 8 bytes.
  *
  * Same as LZ4_compress_default(), but allows to select an "acceleration"
  * factor. The larger the acceleration value, the faster the algorithm,
@@ -249,7 +166,7 @@ int LZ4_compress_fast(const char *source, char *dest, int inputSize,
  *	from 'source' to fill 'dest'. New value is necessarily <= old value.
  * @targetDestSize: Size of buffer 'dest' which must be already allocated
  * @wrkmem: address of the working memory.
- *	This requires 'workmem' of LZ4_MEM_COMPRESS.
+ *	This requires LZ4_MEM_COMPRESS bytes aligned to 8 bytes.
  *
  * Reverse the logic, by compressing as much data as possible
  * from 'source' buffer into already allocated buffer 'dest'
@@ -296,7 +213,7 @@ int LZ4_decompress_safe(const char *source, char *dest, int compressedSize,
  * @source: source address of the compressed data
  * @dest: output buffer address of the decompressed data which must be
  *	already allocated
- * @compressedSize: is the precise full size of the compressed block.
+ * @compressedSize: size of the available compressed data at 'source'
  * @targetOutputSize: the decompression operation will try
  *	to stop as soon as 'targetOutputSize' has been reached
  * @maxDecompressedSize: is the size of destination buffer
@@ -310,10 +227,9 @@ int LZ4_decompress_safe(const char *source, char *dest, int compressedSize,
  * and never reads outside of input buffer.
  * It is therefore protected against malicious data packets.
  *
- * Return: the number of bytes decoded in the destination buffer
- *	(necessarily <= maxDecompressedSize)
- *	or a negative result in case of error
- *
+ * Return: the number of bytes decoded, no more than either targetOutputSize
+ * or maxDecompressedSize, or a negative result on error. A truncated block
+ * can return the bytes decoded so far; check against the expected size.
  */
 int LZ4_decompress_safe_partial(const char *source, char *dest,
 				int compressedSize, int targetOutputSize,
@@ -331,14 +247,15 @@ int LZ4_decompress_safe_partial(const char *source, char *dest,
  * @dstCapacity: full or partial size of buffer 'dst',
  *	which must be already allocated
  * @compressionLevel: Recommended values are between 4 and 9, although any
- *	value between 1 and LZ4HC_MAX_CLEVEL will work.
- *	Values >LZ4HC_MAX_CLEVEL behave the same as 16.
+ *	value between 1 and LZ4HC_MAX_CLEVEL will work. Levels above 12
+ *	compress as 12.
  * @wrkmem: address of the working memory.
- *	This requires 'wrkmem' of size LZ4HC_MEM_COMPRESS.
+ *	This requires lz4hc_mem_compress(compressionLevel) bytes,
+ *	aligned to 8 bytes.
  *
  * Compress data from 'src' into 'dst', using the more powerful
  * but slower "HC" algorithm. Compression is guaranteed to succeed if
- * `dstCapacity >= LZ4_compressBound(srcSize)
+ * 'dstCapacity' >= LZ4_COMPRESSBOUND(srcSize).
  *
  * Return : the number of bytes written into 'dst' or 0 if compression fails.
  */
@@ -347,10 +264,10 @@ int LZ4_compress_HC(const char *src, char *dst, int srcSize, int dstCapacity,
 
 /**
  * LZ4_resetStreamHC() - Init an allocated 'LZ4_streamHC_t' structure
- * @streamHCPtr: pointer to the 'LZ4_streamHC_t' structure
+ * @streamHCPtr: workspace of lz4hc_mem_compress(compressionLevel) bytes
  * @compressionLevel: Recommended values are between 4 and 9, although any
- *	value between 1 and LZ4HC_MAX_CLEVEL will work.
- *	Values >LZ4HC_MAX_CLEVEL behave the same as 16.
+ *	value between 1 and LZ4HC_MAX_CLEVEL will work. Levels above 12
+ *	compress as 12.
  *
  * An LZ4_streamHC_t structure can be allocated once
  * and re-used multiple times.
@@ -402,7 +319,7 @@ int LZ4_loadDictHC(LZ4_streamHC_t *streamHCPtr, const char *dictionary,
  * (including initial dictionary when present) must remain accessible
  * and unmodified during compression.
  * 'dst' buffer should be sized to handle worst case scenarios, using
- *  LZ4_compressBound(), to ensure operation success.
+ *  LZ4_COMPRESSBOUND(), to ensure operation success.
  *  If, for any reason, previous data blocks can't be preserved unmodified
  *  in memory during next compression block,
  *  you must save it to a safer memory space, using LZ4_saveDictHC().
@@ -439,7 +356,7 @@ int LZ4_saveDictHC(LZ4_streamHC_t *streamHCPtr, char *safeBuffer,
 
 /**
  * LZ4_resetStream() - Init an allocated 'LZ4_stream_t' structure
- * @LZ4_stream: pointer to the 'LZ4_stream_t' structure
+ * @LZ4_stream: workspace of LZ4_MEM_COMPRESS bytes
  *
  * An LZ4_stream_t structure can be allocated once
  * and re-used multiple times.
@@ -497,7 +414,7 @@ int LZ4_saveDict(LZ4_stream_t *streamPtr, char *safeBuffer, int dictSize);
  * as dictionary to improve compression ratio.
  * Important : Previous data blocks are assumed to still
  * be present and unmodified !
- * If maxDstSize >= LZ4_compressBound(srcSize),
+ * If maxDstSize >= LZ4_COMPRESSBOUND(srcSize),
  * compression is guaranteed to succeed, and runs faster.
  *
  * Return: Number of bytes written into buffer 'dst'  or 0 if compression fails
@@ -508,7 +425,7 @@ int LZ4_compress_fast_continue(LZ4_stream_t *streamPtr, const char *src,
 
 /**
  * LZ4_setStreamDecode() - Instruct where to find dictionary
- * @LZ4_streamDecode: the 'LZ4_streamDecode_t' structure
+ * @LZ4_streamDecode: workspace of LZ4_MEM_DECOMPRESS bytes
  * @dictionary: dictionary to use
  * @dictSize: size of dictionary
  *
@@ -530,27 +447,18 @@ int LZ4_setStreamDecode(LZ4_streamDecode_t *LZ4_streamDecode,
  * @maxDecompressedSize: is the size of 'dest' buffer
  *
  * This decoding function allows decompression of multiple blocks
- * in "streaming" mode.
- * Previously decoded blocks *must* remain available at the memory position
- * where they were decoded (up to 64 KB)
- * In the case of a ring buffers, decoding buffer must be either :
- *    - Exactly same size as encoding buffer, with same update rule
- *      (block boundaries at same positions) In which case,
- *      the decoding & encoding ring buffer can have any size,
- *      including very small ones ( < 64 KB).
- *    - Larger than encoding buffer, by a minimum of maxBlockSize more bytes.
- *      maxBlockSize is implementation dependent.
- *      It's the maximum size you intend to compress into a single block.
- *      In which case, encoding and decoding buffers do not need
- *      to be synchronized, and encoding ring buffer can have any size,
- *      including small ones ( < 64 KB).
- *    - _At least_ 64 KB + 8 bytes + maxBlockSize.
- *      In which case, encoding and decoding buffers do not need to be
- *      synchronized, and encoding ring buffer can have any size,
- *      including larger than decoding buffer. W
- * Whenever these conditions are not possible, save the last 64KB of decoded
- * data into a safe buffer, and indicate where it is saved
- * using LZ4_setStreamDecode()
+ * in "streaming" mode. Initialize the workspace with LZ4_setStreamDecode()
+ * or zero it before decoding the first block.
+ * Keep the last 64 KB of decoded data available and unmodified. For a ring
+ * buffer, let maxBlockSize be the maximum uncompressed block size (at least
+ * 16 bytes). The decoding buffer must satisfy one of these conditions:
+ *    - The buffers are the same size, wrap at the same block boundaries and
+ *      the decoder receives the exact output size of each block.
+ *    - The decoding buffer exceeds the encoding buffer by at least
+ *      maxBlockSize + 64 bytes.
+ *    - The decoding buffer is at least 65536 + 64 + maxBlockSize bytes.
+ * Otherwise, save the history in a separate buffer and pass it to
+ * LZ4_setStreamDecode().
  *
  * Return: number of bytes decompressed into destination buffer
  *	(necessarily <= maxDecompressedSize)
@@ -583,94 +491,5 @@ int LZ4_decompress_safe_continue(LZ4_streamDecode_t *LZ4_streamDecode,
 int LZ4_decompress_safe_usingDict(const char *source, char *dest,
 	int compressedSize, int maxDecompressedSize, const char *dictStart,
 	int dictSize);
-
-/* \/ Following methods are disabled because they are deprecated \/ */
-
-/**
- * LZ4_decompress_fast() - Decompresses data from 'source' into 'dest'
- * @source: source address of the compressed data
- * @dest: output buffer address of the uncompressed data
- *	which must be already allocated with 'originalSize' bytes
- * @originalSize: is the original and therefore uncompressed size
- *
- * Decompresses data from 'source' into 'dest'.
- * This function fully respect memory boundaries for properly formed
- * compressed data.
- * It is a bit faster than LZ4_decompress_safe().
- * However, it does not provide any protection against intentionally
- * modified data stream (malicious input).
- * Use this function in trusted environment only
- * (data to decode comes from a trusted source).
- *
- * Return: number of bytes read from the source buffer
- *	or a negative result if decompression fails.
- */
-
-//int LZ4_decompress_fast(const char *source, char *dest, int originalSize);
-
-/**
- * LZ4_decompress_fast_continue() - Decompress blocks in streaming mode
- * @LZ4_streamDecode: the 'LZ4_streamDecode_t' structure
- * @source: source address of the compressed data
- * @dest: output buffer address of the uncompressed data
- *	which must be already allocated with 'originalSize' bytes
- * @originalSize: is the original and therefore uncompressed size
- *
- * This decoding function allows decompression of multiple blocks
- * in "streaming" mode.
- * Previously decoded blocks *must* remain available at the memory position
- * where they were decoded (up to 64 KB)
- * In the case of a ring buffers, decoding buffer must be either :
- *    - Exactly same size as encoding buffer, with same update rule
- *      (block boundaries at same positions) In which case,
- *      the decoding & encoding ring buffer can have any size,
- *      including very small ones ( < 64 KB).
- *    - Larger than encoding buffer, by a minimum of maxBlockSize more bytes.
- *      maxBlockSize is implementation dependent.
- *      It's the maximum size you intend to compress into a single block.
- *      In which case, encoding and decoding buffers do not need
- *      to be synchronized, and encoding ring buffer can have any size,
- *      including small ones ( < 64 KB).
- *    - _At least_ 64 KB + 8 bytes + maxBlockSize.
- *      In which case, encoding and decoding buffers do not need to be
- *      synchronized, and encoding ring buffer can have any size,
- *      including larger than decoding buffer. W
- * Whenever these conditions are not possible, save the last 64KB of decoded
- * data into a safe buffer, and indicate where it is saved
- * using LZ4_setStreamDecode()
- *
- * Return: number of bytes decompressed into destination buffer
- *	(necessarily <= maxDecompressedSize)
- *	or a negative result in case of error
- */
-
-//int LZ4_decompress_fast_continue(LZ4_streamDecode_t *LZ4_streamDecode,
-//	const char *source, char *dest, int originalSize);
-
-/**
- * LZ4_decompress_fast_usingDict() - Same as LZ4_setStreamDecode()
- *	followed by LZ4_decompress_fast_continue()
- * @source: source address of the compressed data
- * @dest: output buffer address of the uncompressed data
- *	which must be already allocated with 'originalSize' bytes
- * @originalSize: is the original and therefore uncompressed size
- * @dictStart: pointer to the start of the dictionary in memory
- * @dictSize: size of dictionary
- *
- * This decoding function works the same as
- * a combination of LZ4_setStreamDecode() followed by
- * LZ4_decompress_fast_continue()
- * It is stand-alone, and doesn't need an LZ4_streamDecode_t structure.
- *
- * Return: number of bytes decompressed into destination buffer
- *	(necessarily <= maxDecompressedSize)
- *	or a negative result in case of error
- */
-//int LZ4_decompress_fast_usingDict(const char *source, char *dest,
-//	int originalSize, const char *dictStart, int dictSize);
-
-ssize_t LZ4_arm64_decompress_safe(const void *source, void *dest, size_t inputSize, size_t outputSize, bool dip);
-
-ssize_t LZ4_arm64_decompress_safe_partial(const void *source, void *dest, size_t inputSize, size_t outputSize, bool dip);
 
 #endif

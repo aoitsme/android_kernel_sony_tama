@@ -96,8 +96,7 @@ static int lz4_uncompress(struct squashfs_sb_info *msblk, void *strm,
 {
 	struct squashfs_lz4 *stream = strm;
 	void *buff = stream->input, *data;
-	int avail, i, bytes = length, res;
-	size_t dest_len = output->length;
+	int avail, i, bytes = length, dest_len;
 
 	for (i = 0; i < b; i++) {
 		avail = min(bytes, msblk->devblksize - offset);
@@ -108,9 +107,9 @@ static int lz4_uncompress(struct squashfs_sb_info *msblk, void *strm,
 		put_bh(bh[i]);
 	}
 
-	res = lz4_decompress_unknownoutputsize(stream->input, length,
-					stream->output, &dest_len);
-	if (res)
+	dest_len = LZ4_decompress_safe(stream->input, stream->output, length,
+				       output->length);
+	if (dest_len < 0)
 		return -EIO;
 
 	bytes = dest_len;
