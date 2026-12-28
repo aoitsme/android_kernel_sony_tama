@@ -8,9 +8,13 @@
 #ifdef STATIC
 #define PREBOOT
 #include "lz4/lz4_decompress.c"
+#define unlz4_decode __lz4_decompress_safe
 #else
 #include <linux/decompress/unlz4.h>
+#define unlz4_decode LZ4_decompress_safe
 #endif
+#include <linux/errno.h>
+#include <linux/kernel.h>
 #include <linux/types.h>
 #include <linux/lz4.h>
 #include <linux/decompress/mm.h>
@@ -76,7 +80,7 @@ STATIC inline int INIT unlz4(u8 *input, long in_len,
 		error("NULL input pointer and missing fill function");
 		goto exit_1;
 	} else {
-		inp = large_malloc(LZ4_compressBound(uncomp_chunksize));
+		inp = large_malloc(LZ4_COMPRESSBOUND(uncomp_chunksize));
 		if (!inp) {
 			error("Could not allocate input buffer");
 			goto exit_1;
@@ -143,7 +147,7 @@ STATIC inline int INIT unlz4(u8 *input, long in_len,
 		if (posp)
 			*posp += 4;
 
-		if (chunksize > LZ4_compressBound(uncomp_chunksize)) {
+		if (chunksize > LZ4_COMPRESSBOUND(uncomp_chunksize)) {
 			error("chunk length is longer than allocated");
 			goto exit_2;
 		}
@@ -165,7 +169,8 @@ STATIC inline int INIT unlz4(u8 *input, long in_len,
 #ifdef PREBOOT
 		dest_len = min(dest_len, out_len);
 #endif
-		ret = LZ4_decompress_safe(inp, outp, chunksize, dest_len);
+		ret = unlz4_decode((const char *)inp, (char *)outp,
+				   chunksize, dest_len);
 		if (ret < 0) {
 			error("Decoding failed");
 			goto exit_2;

@@ -17,6 +17,26 @@ void *memcpy(void *dest, const void *src, size_t n)
 	return dest;
 }
 
+#ifdef CONFIG_KERNEL_LZ4
+void *memmove(void *dest, const void *src, size_t n)
+{
+	const char *s = src;
+	char *d = dest;
+
+	if (d < s) {
+		while (n--)
+			*d++ = *s++;
+	} else if (d > s) {
+		while (n) {
+			n--;
+			d[n] = s[n];
+		}
+	}
+
+	return dest;
+}
+#endif
+
 void *memset(void *s, int c, size_t n)
 {
 	int i;

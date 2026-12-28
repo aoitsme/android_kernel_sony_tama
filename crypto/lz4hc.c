@@ -19,7 +19,7 @@ static void *lz4hc_alloc_ctx(struct crypto_scomp *tfm)
 {
 	void *ctx;
 
-	ctx = vmalloc(LZ4HC_MEM_COMPRESS);
+	ctx = vmalloc(lz4hc_mem_compress(LZ4HC_DEFAULT_CLEVEL));
 	if (!ctx)
 		return ERR_PTR(-ENOMEM);
 
