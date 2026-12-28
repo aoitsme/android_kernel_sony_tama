@@ -42,10 +42,17 @@ STATIC inline int INIT unlz4(u8 *input, long in_len,
 	u8 *outp;
 	long size = in_len;
 #ifdef PREBOOT
-	size_t out_len = get_unaligned_le32(input + in_len);
+	size_t out_len;
 #endif
 	size_t dest_len;
 
+	if (input && in_len < 4) {
+		error("invalid header");
+		goto exit_0;
+	}
+#ifdef PREBOOT
+	out_len = get_unaligned_le32(input + in_len);
+#endif
 
 	if (output) {
 		outp = output;
@@ -136,6 +143,10 @@ STATIC inline int INIT unlz4(u8 *input, long in_len,
 		if (posp)
 			*posp += 4;
 
+		if (chunksize > LZ4_compressBound(uncomp_chunksize)) {
+			error("chunk length is longer than allocated");
+			goto exit_2;
+		}
 		if (!fill) {
 			inp += 4;
 			size -= 4;
@@ -144,35 +155,25 @@ STATIC inline int INIT unlz4(u8 *input, long in_len,
 				goto exit_2;
 			}
 		} else {
-			if (chunksize > LZ4_compressBound(uncomp_chunksize)) {
-				error("chunk length is longer than allocated");
-				goto exit_2;
-			}
 			size = fill(inp, chunksize);
-			if (size < chunksize) {
+			if (size != chunksize) {
 				error("data corrupted");
 				goto exit_2;
 			}
 		}
-#ifdef PREBOOT
-		if (out_len >= uncomp_chunksize) {
-			dest_len = uncomp_chunksize;
-			out_len -= dest_len;
-		} else
-			dest_len = out_len;
-
-		ret = LZ4_decompress_fast(inp, outp, dest_len);
-		chunksize = ret;
-#else
 		dest_len = uncomp_chunksize;
-
-		ret = LZ4_decompress_safe(inp, outp, chunksize, dest_len);
-		dest_len = ret;
+#ifdef PREBOOT
+		dest_len = min(dest_len, out_len);
 #endif
+		ret = LZ4_decompress_safe(inp, outp, chunksize, dest_len);
 		if (ret < 0) {
 			error("Decoding failed");
 			goto exit_2;
 		}
+		dest_len = ret;
+#ifdef PREBOOT
+		out_len -= dest_len;
+#endif
 
 		ret = -1;
 		if (flush && flush(outp, dest_len) != dest_len)
@@ -187,15 +188,18 @@ STATIC inline int INIT unlz4(u8 *input, long in_len,
 
 			if (size == 0)
 				break;
-			else if (size < 0) {
-				error("data corrupted");
-				goto exit_2;
-			}
 			inp += chunksize;
 		}
 	}
 
 exit_3:
+#ifdef PREBOOT
+	if (out_len) {
+		error("incomplete output");
+		ret = -1;
+		goto exit_2;
+	}
+#endif
 	ret = 0;
 exit_2:
 	if (!input)
@@ -216,6 +220,14 @@ STATIC int INIT __decompress(unsigned char *buf, long in_len,
 			      void (*error)(char *x)
 	)
 {
+	if (!buf || in_len < 8) {
+		error("invalid header");
+		return -EINVAL;
+	}
+	if (out_len > 0 && get_unaligned_le32(buf + in_len - 4) > out_len) {
+		error("output buffer too small");
+		return -EINVAL;
+	}
 	return unlz4(buf, in_len - 4, fill, flush, output, posp, error);
 }
 #endif

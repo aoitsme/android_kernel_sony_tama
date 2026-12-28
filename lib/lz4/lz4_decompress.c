@@ -39,7 +39,9 @@
 #include <linux/kernel.h>
 #include <asm/unaligned.h>
 
+#if defined(CONFIG_ARM64) && !defined(STATIC)
 #include "lz4armv8/lz4accel.h"
+#endif
 
 /*-*****************************
  *	Decompression functions
@@ -162,7 +164,7 @@ static size_t read_long_length_no_check(const BYTE **pp)
  * Note : this variant is not optimized for speed, just for maintenance.
  *        the goal is to remove support of decompress_fast*() variants by v2.0
 **/
-FORCE_INLINE int LZ4_decompress_unsafe_generic(
+static FORCE_INLINE int LZ4_decompress_unsafe_generic(
 	const BYTE *const istart, BYTE *const ostart, int decompressedSize,
 	size_t prefixSize,
 	const BYTE *const dictStart, /* only if dict==usingExtDict */
@@ -1018,7 +1020,7 @@ int LZ4_decompress_safe_continue(LZ4_streamDecode_t *LZ4_streamDecode,
 	if (lz4sd->prefixSize == 0) {
 		/* The first call, no dictionary yet. */
 		assert(lz4sd->extDictSize == 0);
-#if defined(CONFIG_ARM64) && defined(CONFIG_KERNEL_MODE_NEON)
+#ifdef __ARCH_HAS_LZ4_ACCELERATOR
 		result = LZ4_arm64_decompress_safe(source, dest, compressedSize,
 						   maxOutputSize, false);
 #else
@@ -1083,6 +1085,7 @@ int LZ4_decompress_safe_usingDict(const char *source, char *dest,
 		compressedSize, maxOutputSize, dictStart, dictSize);
 }
 
+#ifndef STATIC
 ssize_t LZ4_arm64_decompress_safe_partial(const void *source,
 			      void *dest,
 			      size_t inputSize,
@@ -1135,7 +1138,6 @@ ssize_t LZ4_arm64_decompress_safe(const void *source,
 	return __LZ4_decompress_generic(source, dest, srcPtr, dstPtr, inputSize, outputSize, decode_full_block, noDict, (BYTE *)dest, NULL, 0);
 }
 
-#ifndef STATIC
 EXPORT_SYMBOL(LZ4_decompress_safe);
 EXPORT_SYMBOL(LZ4_decompress_safe_partial);
 EXPORT_SYMBOL(LZ4_setStreamDecode);
