@@ -23,7 +23,12 @@
 #include <linux/blkdev.h>
 #include <linux/psi.h>
 #include <linux/uio.h>
+#include <linux/kthread.h>
+#include <linux/kfifo.h>
 #include <asm/pgtable.h>
+
+/* Kcompressd-Unofficial 0.5: queue depth in pages, zero disables offload. */
+int vm_kcompressd = 24;
 
 static struct bio *get_swap_bio(gfp_t gfp_flags,
 				struct page *page, bio_end_io_t end_io)
@@ -230,6 +235,114 @@ bad_bmap:
 }
 
 /*
+ * Page-based adaptation of Kcompressd-Unofficial 0.5 by Masahito Suzuki,
+ * derived from Kcompressd by Qun-Wei Lin. The FIFO owns an extra page ref;
+ * the caller retains its ordinary reclaim/writepage reference. Unlike
+ * CAST's worker, this worker only writes: it does not own final reclaim.
+ */
+static void kcompressd_swapout(struct page *page)
+{
+	struct writeback_control wbc = {
+		.sync_mode = WB_SYNC_NONE,
+		.nr_to_write = SWAP_CLUSTER_MAX,
+		.range_start = 0,
+		.range_end = LLONG_MAX,
+		.for_reclaim = 1,
+	};
+
+	VM_BUG_ON_PAGE(!PageLocked(page), page);
+	if (!frontswap_store(page)) {
+		set_page_writeback(page);
+		unlock_page(page);
+		end_page_writeback(page);
+	} else {
+		/* 4.9 write paths, including allocation errors, unlock it. */
+		__swap_writepage(page, &wbc, end_swap_bio_write);
+	}
+	put_page(page);
+}
+
+static bool kcompressd_store(struct page *page,
+			     struct writeback_control *wbc)
+{
+	pg_data_t *pgdat = page_pgdat(page);
+	spinlock_t *lock = &pgdat->kcompress_fifo_lock;
+	struct swap_info_struct *sis;
+	struct page *head = NULL;
+	unsigned long flags;
+	unsigned int depth = READ_ONCE(vm_kcompressd);
+	unsigned int queued;
+
+	/* PF_KSWAPD alone is insufficient: the worker sets that flag too. */
+	if (!current_is_kswapd() || current != READ_ONCE(pgdat->kswapd))
+		return false;
+	/* Pairs with kswapd_run(): do not access an uninitialised FIFO. */
+	if (!depth || !smp_load_acquire(&pgdat->kcompressd))
+		return false;
+	if (!PageAnon(page) || wbc->sync_mode != WB_SYNC_NONE)
+		return false;
+
+	sis = page_swap_info(page);
+	/*
+	 * 4.9 has no SWP_SYNCHRONOUS_IO. A block rw_page callback is the
+	 * direct CPU-efficient path used by zram here. Frontswap supplies
+	 * zswap's CPU compression path when enabled; ordinary disk swap
+	 * without either path retains the existing writepage behaviour.
+	 */
+	if (!frontswap_enabled() &&
+	    (!sis->bdev || !sis->bdev->bd_disk->fops->rw_page))
+		return false;
+
+	get_page(page);
+	spin_lock_irqsave(lock, flags);
+	/* Both kswapd (overflow) and kcompressd dequeue, under this lock. */
+	if (kfifo_len(pgdat->kcompress_fifo) >= depth * sizeof(page)) {
+		if (kfifo_out(pgdat->kcompress_fifo, &head, sizeof(head)) !=
+		    sizeof(head)) {
+			spin_unlock_irqrestore(lock, flags);
+			put_page(page);
+			return false;
+		}
+	}
+	queued = kfifo_in(pgdat->kcompress_fifo, &page, sizeof(page));
+	spin_unlock_irqrestore(lock, flags);
+
+	if (queued == sizeof(page))
+		wake_up_interruptible(&pgdat->kcompressd_wait);
+	else
+		put_page(page);
+
+	/* Never hold the FIFO lock across compression or swap I/O. */
+	if (head)
+		kcompressd_swapout(head);
+	return queued == sizeof(page);
+}
+
+int kcompressd(void *p)
+{
+	pg_data_t *pgdat = p;
+	struct page *page;
+
+	current->flags |= PF_MEMALLOC | PF_KSWAPD;
+	/* The producer is stopped first; complete its queue before exit. */
+	for (;;) {
+		wait_event_interruptible(pgdat->kcompressd_wait,
+			!kfifo_is_empty(pgdat->kcompress_fifo) ||
+			kthread_should_stop());
+		while (kfifo_out_locked(pgdat->kcompress_fifo, &page,
+				sizeof(page), &pgdat->kcompress_fifo_lock) ==
+		       sizeof(page)) {
+			kcompressd_swapout(page);
+			cond_resched();
+		}
+		if (kthread_should_stop())
+			break;
+	}
+	current->flags &= ~(PF_MEMALLOC | PF_KSWAPD);
+	return 0;
+}
+
+/*
  * We may have stale swap cache pages in memory: notice
  * them here and get rid of the unnecessary final write.
  */
@@ -241,6 +354,10 @@ int swap_writepage(struct page *page, struct writeback_control *wbc)
 		unlock_page(page);
 		goto out;
 	}
+	/* Queue before frontswap_store(), so zswap compression is offloaded. */
+	if (kcompressd_store(page, wbc))
+		return 0;
+
 	if (frontswap_store(page) == 0) {
 		set_page_writeback(page);
 		unlock_page(page);

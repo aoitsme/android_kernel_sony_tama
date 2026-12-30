@@ -48,6 +48,7 @@
 #include <linux/printk.h>
 #include <linux/dax.h>
 #include <linux/psi.h>
+#include <linux/kfifo.h>
 
 #include <asm/tlbflush.h>
 #include <asm/div64.h>
@@ -3736,6 +3737,42 @@ int kswapd_run(int nid)
 		ret = PTR_ERR(pgdat->kswapd);
 		pgdat->kswapd = NULL;
 	}
+#ifdef CONFIG_SWAP
+	if (pgdat->kswapd) {
+		struct task_struct *worker;
+		int err;
+
+		spin_lock_init(&pgdat->kcompress_fifo_lock);
+		pgdat->kcompress_fifo = kmalloc(sizeof(struct kfifo),
+					      GFP_KERNEL);
+		if (!pgdat->kcompress_fifo)
+			return ret;
+		err = kfifo_alloc(pgdat->kcompress_fifo,
+				KCOMPRESS_FIFO_SIZE * sizeof(struct page *),
+				GFP_KERNEL);
+		if (err) {
+			pr_warn("kcompressd%d: FIFO allocation failed: %d\n",
+				nid, err);
+			kfree(pgdat->kcompress_fifo);
+			pgdat->kcompress_fifo = NULL;
+			return ret;
+		}
+		worker = kthread_create_on_node(kcompressd, pgdat, nid,
+					       "kcompressd%d", nid);
+		if (IS_ERR(worker)) {
+			pr_warn("kcompressd%d: thread creation failed: %ld\n",
+				nid, PTR_ERR(worker));
+			kfifo_free(pgdat->kcompress_fifo);
+			kfree(pgdat->kcompress_fifo);
+			pgdat->kcompress_fifo = NULL;
+			return ret;
+		}
+		/* Publish only after the complete FIFO and worker are ready. */
+		smp_store_release(&pgdat->kcompressd, worker);
+		wake_up_process(worker);
+		pr_info_once("Kcompressd-Unofficial 0.5 (Linux 4.9 backport)\n");
+	}
+#endif
 	return ret;
 }
 
@@ -3745,12 +3782,22 @@ int kswapd_run(int nid)
  */
 void kswapd_stop(int nid)
 {
-	struct task_struct *kswapd = NODE_DATA(nid)->kswapd;
+	pg_data_t *pgdat = NODE_DATA(nid);
+	struct task_struct *kswapd = pgdat->kswapd;
 
 	if (kswapd) {
 		kthread_stop(kswapd);
-		NODE_DATA(nid)->kswapd = NULL;
+		pgdat->kswapd = NULL;
 	}
+#ifdef CONFIG_SWAP
+	if (pgdat->kcompressd) {
+		kthread_stop(pgdat->kcompressd);
+		pgdat->kcompressd = NULL;
+		kfifo_free(pgdat->kcompress_fifo);
+		kfree(pgdat->kcompress_fifo);
+		pgdat->kcompress_fifo = NULL;
+	}
+#endif
 }
 
 static int __init kswapd_init(void)

@@ -130,6 +130,9 @@ static unsigned long zero_ul;
 static unsigned long one_ul = 1;
 static unsigned long long_max = LONG_MAX;
 static int one_hundred = 100;
+#ifdef CONFIG_SWAP
+static int kcompressd_max_depth = KCOMPRESS_FIFO_SIZE;
+#endif
 static int __maybe_unused one_thousand = 1000;
 #ifdef CONFIG_ANDROID_SIMPLE_LMK
 static int slmk_minfree_min = 8;
@@ -1592,6 +1595,17 @@ static struct ctl_table vm_table[] = {
 		.extra1		= &zero,
 		.extra2		= &one_hundred,
 	},
+#ifdef CONFIG_SWAP
+	{
+		.procname	= "kcompressd",
+		.data		= &vm_kcompressd,
+		.maxlen		= sizeof(vm_kcompressd),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec_minmax,
+		.extra1		= &zero,
+		.extra2		= &kcompressd_max_depth,
+	},
+#endif
 	{
 		.procname       = "want_old_faultaround_pte",
 		.data           = &want_old_faultaround_pte,
