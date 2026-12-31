@@ -2927,10 +2927,14 @@ register_cpu_cycle_counter_cb(struct cpu_cycle_counter_cb *cb)
 }
 static inline void sched_set_io_is_busy(int val) {};
 
+#ifdef CONFIG_SCHED_BOOST_DUMMY
+extern int sched_set_boost(int enable);
+#else
 static inline int sched_set_boost(int enable)
 {
 	return -EINVAL;
 }
+#endif
 static inline void free_task_load_ptrs(struct task_struct *p) { }
 #endif /* CONFIG_SCHED_WALT */
 
