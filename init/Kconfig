@@ -1198,7 +1198,17 @@ config SCHED_TUNE_DUMMY
 	depends on !SCHED_TUNE && !CGROUP_SCHEDTUNE
 	help
 	  Create dummy SCHEDTUNE nodes.
- 
+
+config SCHED_BOOST_DUMMY
+	bool "Create dummy sched_boost node"
+	depends on SMP
+	depends on !SCHED_WALT
+	default y
+	help
+	  When WALT is disabled (PELT builds), the real sched_boost
+	  implementation is not built. Create a dummy sched_boost sysctl
+	  node so userspace components that expect it keep working.
+
 config DEFAULT_USE_ENERGY_AWARE
 	bool "Default to enabling the Energy Aware Scheduler feature"
 	default n
