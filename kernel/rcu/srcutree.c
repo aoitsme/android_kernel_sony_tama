@@ -45,7 +45,7 @@ static bool __read_mostly srcu_init_done;
 static void srcu_invoke_callbacks(struct work_struct *work);
 static void srcu_reschedule(struct srcu_struct *ssp, unsigned long delay);
 static void process_srcu(struct work_struct *work);
-static void srcu_delay_timer(struct timer_list *t);
+static void srcu_delay_timer(unsigned long data);
 
 /* Wrappers for lock acquisition and release, see raw_spin_lock_rcu_node(). */
 #define spin_lock_rcu_node(p)					\
@@ -145,7 +145,8 @@ static void init_srcu_struct_nodes(struct srcu_struct *ssp, bool is_static)
 		}
 		sdp->cpu = cpu;
 		INIT_WORK(&sdp->work, srcu_invoke_callbacks);
-		timer_setup(&sdp->delay_work, srcu_delay_timer, 0);
+		setup_timer(&sdp->delay_work, srcu_delay_timer,
+			    (unsigned long)sdp);
 		sdp->ssp = ssp;
 		sdp->grpmask = 1 << (cpu - sdp->mynode->grplo);
 		if (is_static)
@@ -455,9 +456,9 @@ static void srcu_gp_start(struct srcu_struct *ssp)
 }
 
 
-static void srcu_delay_timer(struct timer_list *t)
+static void srcu_delay_timer(unsigned long data)
 {
-	struct srcu_data *sdp = container_of(t, struct srcu_data, delay_work);
+	struct srcu_data *sdp = (struct srcu_data *)data;
 
 	queue_work_on(sdp->cpu, rcu_gp_wq, &sdp->work);
 }

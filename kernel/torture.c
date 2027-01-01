@@ -592,6 +592,7 @@ bool stutter_wait(const char *title)
 				cond_resched();
 		} else {
 			schedule_timeout_interruptible(round_jiffies_relative(HZ));
+		}
 		torture_shutdown_absorb(title);
 	}
 	return ret;
@@ -619,6 +620,7 @@ static int torture_stutter(void *arg)
 			WRITE_ONCE(stutter_pause_test, 2);
 			schedule_timeout_interruptible(wtime);
 		}
+		WRITE_ONCE(stutter_pause_test, 0);
 		if (!torture_must_stop())
 			schedule_timeout_interruptible(stutter_gap);
 		torture_shutdown_absorb("torture_stutter");
@@ -632,8 +634,6 @@ static int torture_stutter(void *arg)
  */
 int torture_stutter_init(const int s, const int sgap)
 {
-	int ret;
-
 	stutter = s;
 	stutter_gap = sgap;
 	return torture_create_kthread(torture_stutter, NULL, stutter_task);
