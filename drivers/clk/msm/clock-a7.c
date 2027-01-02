@@ -73,7 +73,6 @@ static void print_opp_table(int a7_cpu)
 	unsigned long apc0_fmax = a7ssmux.c.fmax[a7ssmux.c.num_fmax - 1];
 	unsigned long apc0_fmin = a7ssmux.c.fmax[1];
 
-	rcu_read_lock();
 	oppfmax = dev_pm_opp_find_freq_exact(get_cpu_device(a7_cpu), apc0_fmax,
 						true);
 	oppfmin = dev_pm_opp_find_freq_exact(get_cpu_device(a7_cpu), apc0_fmin,
@@ -85,7 +84,10 @@ static void print_opp_table(int a7_cpu)
 	pr_info("clock_cpu: a7: OPP voltage for %lu: %ld\n", apc0_fmax,
 			dev_pm_opp_get_voltage(oppfmax));
 
-	rcu_read_unlock();
+	if (!IS_ERR(oppfmin))
+		dev_pm_opp_put(oppfmin);
+	if (!IS_ERR(oppfmax))
+		dev_pm_opp_put(oppfmax);
 }
 
 static int add_opp(struct clk *c, struct device *dev,
