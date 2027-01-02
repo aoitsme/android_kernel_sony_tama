@@ -548,8 +548,6 @@ static void print_opp_table(int a53_pwr_cpu, int a53_perf_cpu)
 			a53_pwr_clk.c.fmax[a53_pwr_clk.c.num_fmax - 1];
 	unsigned long apc0_fmin = a53_pwr_clk.c.fmax[1];
 
-	rcu_read_lock();
-
 	oppfmax = dev_pm_opp_find_freq_exact(get_cpu_device(a53_pwr_cpu),
 					apc0_fmax, true);
 	oppfmin = dev_pm_opp_find_freq_exact(get_cpu_device(a53_pwr_cpu),
@@ -562,6 +560,10 @@ static void print_opp_table(int a53_pwr_cpu, int a53_perf_cpu)
 		dev_pm_opp_get_voltage(oppfmin));
 	pr_info("clock_cpu: a53 C0: OPP voltage for %lu: %ld\n", apc0_fmax,
 		dev_pm_opp_get_voltage(oppfmax));
+	if (!IS_ERR(oppfmin))
+		dev_pm_opp_put(oppfmin);
+	if (!IS_ERR(oppfmax))
+		dev_pm_opp_put(oppfmax);
 
 	oppfmax = dev_pm_opp_find_freq_exact(get_cpu_device(a53_perf_cpu),
 					apc0_fmax, true);
@@ -572,7 +574,10 @@ static void print_opp_table(int a53_pwr_cpu, int a53_perf_cpu)
 	pr_info("clock_cpu: a53 C2: OPP voltage for %lu: %lu\n", apc0_fmax,
 		dev_pm_opp_get_voltage(oppfmax));
 
-	rcu_read_unlock();
+	if (!IS_ERR(oppfmin))
+		dev_pm_opp_put(oppfmin);
+	if (!IS_ERR(oppfmax))
+		dev_pm_opp_put(oppfmax);
 }
 
 static void populate_opp_table(struct platform_device *pdev)

@@ -796,6 +796,7 @@ static int cam_cpas_util_get_ahb_level(struct cam_hw_info *cpas_hw,
 	}
 
 	corner = dev_pm_opp_get_voltage(opp);
+	dev_pm_opp_put(opp);
 
 	for (i = 0; i < soc_private->num_vdd_ahb_mapping; i++)
 		if (corner == soc_private->vdd_ahb[i].vdd_corner)

@@ -483,8 +483,6 @@ static void a7cc_clk_print_opp_table(int a7_cpu)
 	apc_fmax = apcs_clk.clkr.hw.init->rate_max[max_a7ss_index - 1];
 	apc_fmin = apcs_clk.clkr.hw.init->rate_max[1];
 
-	rcu_read_lock();
-
 	oppfmax = dev_pm_opp_find_freq_exact(get_cpu_device(a7_cpu),
 					apc_fmax, true);
 	oppfmin = dev_pm_opp_find_freq_exact(get_cpu_device(a7_cpu),
@@ -494,7 +492,10 @@ static void a7cc_clk_print_opp_table(int a7_cpu)
 	pr_info("Clock_cpu: OPP voltage for %lu: %ld\n", apc_fmax,
 		dev_pm_opp_get_voltage(oppfmax));
 
-	rcu_read_unlock();
+	if (!IS_ERR(oppfmin))
+		dev_pm_opp_put(oppfmin);
+	if (!IS_ERR(oppfmax))
+		dev_pm_opp_put(oppfmax);
 }
 
 static void a7cc_clk_populate_opp_table(struct platform_device *pdev)

@@ -305,6 +305,7 @@ int cam_config_ahb_clk(struct device *dev, unsigned long freq,
 			return -EINVAL;
 		}
 		corner = dev_pm_opp_get_voltage(opp);
+		dev_pm_opp_put(opp);
 		if (corner == 0) {
 			pr_err("Bad voltage corner for OPP freq :%ld\n", freq);
 			return -EINVAL;

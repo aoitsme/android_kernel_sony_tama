@@ -5,8 +5,10 @@
  * Copyright (C) 2019 Sultan Alsawaf <sultan@kerneltoast.com>.
  */
 
+#include <linux/file.h>
 #include <linux/miscdevice.h>
 #include <linux/msm_ion.h>
+#include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include "compat_ion.h"
@@ -21,6 +23,8 @@ struct ion_device {
 
 struct ion_client {
 	struct ion_device *idev;
+	/* Serializes user handle changes and publication to userspace. */
+	struct mutex lock;
 	struct idr handle_idr;
 	struct latch_tree_root handle_root;
 	spinlock_t idr_lock;
@@ -257,12 +261,12 @@ static struct sg_table *ion_dup_sg_table(struct device *dev,
 
 	bmap = kmalloc(sizeof(*bmap), GFP_KERNEL);
 	if (!bmap)
-		return NULL;
+		return ERR_PTR(-ENOMEM);
 
 	table = &bmap->table;
 	if (sg_alloc_table(table, nents, GFP_KERNEL)) {
 		kfree(bmap);
-		return NULL;
+		return ERR_PTR(-ENOMEM);
 	}
 
 	bmap->dev = dev;
@@ -399,6 +403,9 @@ struct ion_buffer *__ion_import_dma_buf(struct dma_buf *dmabuf)
 {
 	struct ion_buffer *buffer;
 
+	if (dmabuf->ops != &ion_dma_buf_ops)
+		return ERR_PTR(-EINVAL);
+
 	buffer = container_of(dmabuf->priv, typeof(*buffer), iommu_data);
 	atomic_inc(&buffer->refcount);
 	return buffer;
@@ -413,8 +420,7 @@ struct ion_buffer *__ion_import_dma_buf_fd(int fd)
 	if (IS_ERR(dmabuf))
 		return ERR_CAST(dmabuf);
 
-	buffer = container_of(dmabuf->priv, typeof(*buffer), iommu_data);
-	atomic_inc(&buffer->refcount);
+	buffer = __ion_import_dma_buf(dmabuf);
 	dma_buf_put(dmabuf);
 	return buffer;
 }
@@ -488,7 +494,8 @@ static struct ion_handle *ion_handle_get_by_buffer(struct ion_client *client,
 	return ret;
 }
 
-static long ion_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+static long ion_ioctl_locked(struct file *file, unsigned int cmd,
+			     unsigned long arg)
 {
 	union {
 		struct ion_fd_data fd;
@@ -534,6 +541,7 @@ static long ion_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			ion_buffer_put(buffer);
 			return PTR_ERR(handle);
 		}
+		ion_handle_rb_add(client, handle);
 
 		output = &handle->id;
 		arg += offsetof(struct ion_allocation_data, handle);
@@ -551,10 +559,16 @@ static long ion_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		if (IS_ERR(handle))
 			return PTR_ERR(handle);
 
-		data.fd.fd = __ion_share_dma_buf_fd(handle->buffer);
+		dmabuf = __ion_share_dma_buf(handle->buffer);
 		ion_handle_put(handle, 1);
-		if (data.fd.fd < 0)
+		if (IS_ERR(dmabuf))
+			return PTR_ERR(dmabuf);
+
+		data.fd.fd = get_unused_fd_flags(O_CLOEXEC);
+		if (data.fd.fd < 0) {
+			dma_buf_put(dmabuf);
 			return data.fd.fd;
+		}
 
 		output = &data.fd.fd;
 		arg += offsetof(struct ion_fd_data, fd);
@@ -594,8 +608,7 @@ static long ion_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			break;
 		case ION_IOC_SHARE:
 		case ION_IOC_MAP:
-			dmabuf = dma_buf_get(data.fd.fd);
-			dma_buf_put(dmabuf);
+			put_unused_fd(data.fd.fd);
 			dma_buf_put(dmabuf);
 			break;
 		}
@@ -603,7 +616,22 @@ static long ion_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return -EFAULT;
 	}
 
+	if (cmd == ION_IOC_SHARE || cmd == ION_IOC_MAP)
+		fd_install(data.fd.fd, dmabuf->file);
+
 	return 0;
+}
+
+static long ion_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct ion_client *client = file->private_data;
+	long ret;
+
+	mutex_lock(&client->lock);
+	ret = ion_ioctl_locked(file, cmd, arg);
+	mutex_unlock(&client->lock);
+
+	return ret;
 }
 
 static int ion_open(struct inode *inode, struct file *file)
@@ -618,6 +646,7 @@ static int ion_open(struct inode *inode, struct file *file)
 
 	*client = (typeof(*client)){
 		.idev = idev,
+		.lock = __MUTEX_INITIALIZER(client->lock),
 		.handle_idr = IDR_INIT(client->handle_idr),
 		.idr_lock = __SPIN_LOCK_UNLOCKED(client->idr_lock),
 		.rb_lock = __SPIN_LOCK_UNLOCKED(client->rb_lock)

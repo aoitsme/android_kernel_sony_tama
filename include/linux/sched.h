@@ -148,9 +148,8 @@ struct sched_param {
  * A task with a min utilization value bigger than 0 is more likely scheduled
  * on a CPU with a capacity big enough to fit the specified value.
  * A task with a max utilization value smaller than 1024 is more likely
- * 
-scheduled on a CPU with no more capacity than the specified value.
-
+ * scheduled on a CPU with no more capacity than the specified value.
+ *
  */
 struct sched_attr {
 	u32 size;
