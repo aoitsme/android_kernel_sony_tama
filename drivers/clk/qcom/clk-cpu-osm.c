@@ -748,7 +748,7 @@ static int osm_cpufreq_cpu_init(struct cpufreq_policy *policy)
 	struct em_data_callback em_cb = EM_DATA_CB(of_dev_pm_opp_get_cpu_power);
 	struct clk_osm *c, *parent;
 	struct clk_hw *p_hw;
-	int ret, of_len = 0, nr_opp;
+	int ret, of_len, nr_opp;
 	unsigned int i, prev_cc = 0;
 	unsigned int xo_kHz;
 	u32 *of_table = NULL;
@@ -792,15 +792,13 @@ static int osm_cpufreq_cpu_init(struct cpufreq_policy *policy)
 		if (ret) {
 			pr_err("failed to read DT frequency table for CPU%d, err=%d\n",
 			       policy->cpu, ret);
-			goto free_of_table;
+			return ret;
 		}
 	}
 
 	table = kcalloc(OSM_TABLE_SIZE + 1, sizeof(*table), GFP_KERNEL);
-	if (!table) {
-		ret = -ENOMEM;
-		goto free_of_table;
-	}
+	if (!table)
+		return -ENOMEM;
 
 	for (i = 0; i < OSM_TABLE_SIZE; i++) {
 		u32 data, src, div, lval, core_count;
@@ -832,9 +830,7 @@ static int osm_cpufreq_cpu_init(struct cpufreq_policy *policy)
 					&& prev_cc == core_count) {
 			struct cpufreq_frequency_table *prev = &table[i - 1];
 
-			if (prev->frequency == CPUFREQ_ENTRY_INVALID &&
-			    osm_dt_find_freq(of_table, of_len,
-					     prev->driver_data))
+			if (prev->frequency == CPUFREQ_ENTRY_INVALID)
 				prev->frequency = prev->driver_data;
 
 			break;
@@ -849,9 +845,7 @@ static int osm_cpufreq_cpu_init(struct cpufreq_policy *policy)
 		goto err;
 	}
 
-	policy->cpuinfo.transition_latency = MIN_RATE_LIMIT_US * NSEC_PER_USEC;
-	policy->up_transition_delay_us = MIN_RATE_LIMIT_US;
-	policy->down_transition_delay_us = MIN_RATE_LIMIT_US;
+	policy->cpuinfo.transition_latency = MIN_RATE_LIMIT_US;
 	policy->driver_data = c;
 
 	cpumask_copy(policy->cpus, &c->related_cpus);
@@ -864,9 +858,8 @@ static int osm_cpufreq_cpu_init(struct cpufreq_policy *policy)
 	return 0;
 
 err:
-	kfree(table);
-free_of_table:
 	kfree(of_table);
+	kfree(table);
 	return ret;
 }
 

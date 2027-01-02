@@ -480,12 +480,15 @@ static long corner_to_voltage(unsigned long corner, struct device *dev)
 	struct dev_pm_opp *oppl;
 	long uv;
 
+	rcu_read_lock();
 	oppl = dev_pm_opp_find_freq_exact(dev, corner, true);
+	rcu_read_unlock();
 	if (IS_ERR_OR_NULL(oppl))
 		return -EINVAL;
 
+	rcu_read_lock();
 	uv = dev_pm_opp_get_voltage(oppl);
-	dev_pm_opp_put(oppl);
+	rcu_read_unlock();
 
 	return uv;
 }
@@ -506,12 +509,12 @@ static int add_opp(struct clk *c, struct device *cpudev, struct device *vregdev,
 		return -ENODEV;
 	}
 
+	rcu_read_lock();
 	/* Check if the regulator driver has already populated OPP tables */
 	oppl = dev_pm_opp_find_freq_exact(vregdev, 2, true);
-	if (!IS_ERR_OR_NULL(oppl)) {
+	rcu_read_unlock();
+	if (!IS_ERR_OR_NULL(oppl))
 		use_voltages = true;
-		dev_pm_opp_put(oppl);
-	}
 
 	while (1) {
 		rate = c->fmax[j++];
@@ -577,6 +580,7 @@ static void print_opp_table(int a53_c0_cpu, int a53_c1_cpu, bool single_cluster)
 	apc1_fmax = a53_bc_clk.c.fmax[a53_bc_clk.c.num_fmax - 1];
 	apc1_fmin = a53_bc_clk.c.fmax[1];
 
+	rcu_read_lock();
 	if (!single_cluster) {
 		oppfmax = dev_pm_opp_find_freq_exact(get_cpu_device(a53_c0_cpu),
 						apc0_fmax, true);
@@ -591,10 +595,6 @@ static void print_opp_table(int a53_c0_cpu, int a53_c1_cpu, bool single_cluster)
 			apc0_fmin, dev_pm_opp_get_voltage(oppfmin));
 		pr_info("clock_cpu: a53_c0: OPP voltage for %lu: %ld\n",
 			apc0_fmax, dev_pm_opp_get_voltage(oppfmax));
-		if (!IS_ERR(oppfmin))
-			dev_pm_opp_put(oppfmin);
-		if (!IS_ERR(oppfmax))
-			dev_pm_opp_put(oppfmax);
 	}
 	oppfmax = dev_pm_opp_find_freq_exact(get_cpu_device(a53_c1_cpu),
 						apc1_fmax, true);
@@ -604,10 +604,7 @@ static void print_opp_table(int a53_c0_cpu, int a53_c1_cpu, bool single_cluster)
 		dev_pm_opp_get_voltage(oppfmin));
 	pr_info("clock_cpu: a53_c1: OPP voltage for %lu: %lu\n", apc1_fmax,
 		dev_pm_opp_get_voltage(oppfmax));
-	if (!IS_ERR(oppfmin))
-		dev_pm_opp_put(oppfmin);
-	if (!IS_ERR(oppfmax))
-		dev_pm_opp_put(oppfmax);
+	rcu_read_unlock();
 }
 
 static void populate_opp_table(struct platform_device *pdev,
